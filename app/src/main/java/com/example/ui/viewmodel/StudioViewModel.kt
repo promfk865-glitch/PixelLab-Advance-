@@ -14,15 +14,45 @@ import com.example.data.local.AppDatabase
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.ProjectRepository
 import com.example.data.local.ProjectSummary
+import com.example.engine.AddAutoMaskCommand
+import com.example.engine.AddBrushMaskCommand
+import com.example.engine.AddDrawingStrokeCommand
+import com.example.engine.AddLayerCommand
+import com.example.engine.AddManualElementBoxCommand
+import com.example.engine.ApplyObjectRemovalCommand
 import com.example.engine.BitmapProcessor
 import com.example.engine.CanvasRenderer
+import com.example.engine.ClearMasksCommand
+import com.example.engine.CommandHistoryManager
+import com.example.engine.DecomposeElementCommand
+import com.example.engine.DecomposerHistoryState
+import com.example.engine.DeleteLayerCommand
+import com.example.engine.DuplicateLayerCommand
+import com.example.engine.EditorCommandFactory
+import com.example.engine.EditorHistoryState
+import com.example.engine.HistoryStatus
 import com.example.engine.MaskGrid
 import com.example.engine.MediaExporter
+import com.example.engine.ModifyLayerCommand
+import com.example.engine.ProjectAutoSaveTracker
+import com.example.engine.ProjectSnapshotCommand
+import com.example.engine.RemoveLastAutoMaskCommand
+import com.example.engine.RemoveLastBrushMaskCommand
+import com.example.engine.RemoverHistoryState
+import com.example.engine.ReorderLayerCommand
+import com.example.engine.UndoableCommand
 import com.example.model.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
@@ -33,10 +63,19 @@ sealed interface AiTaskState {
     data class Error(val message: String) : AiTaskState
 }
 
+sealed interface AutoSaveStatus {
+    data object Idle : AutoSaveStatus
+    data object Saving : AutoSaveStatus
+    data class Saved(val savedAtMillis: Long, val isBackgroundSave: Boolean = false) : AutoSaveStatus
+}
+
 data class DecomposerUiState(
     val sourceImagePath: String? = null,
     val workingBitmap: Bitmap? = null,
-    val undoBitmaps: List<Bitmap> = emptyList(),
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
+    val undoLabel: String? = null,
+    val redoLabel: String? = null,
     val elements: List<DetectedElement> = emptyList(),
     val selectedElementId: String? = null,
     val separatedLayers: List<EditorLayer> = emptyList(),
@@ -47,8 +86,12 @@ data class RemoverUiState(
     val sourceLayerId: String? = null, // Non-null if editing an existing ImageLayer from Editor
     val currentBitmap: Bitmap? = null,
     val originalBitmap: Bitmap? = null,
-    val undoStack: List<Bitmap> = emptyList(),
-    val redoStack: List<Bitmap> = emptyList(),
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
+    val undoLabel: String? = null,
+    val redoLabel: String? = null,
+    val undoCount: Int = 0,
+    val redoCount: Int = 0,
     val brushMode: BrushMode = BrushMode.MANUAL,
     val brushRadiusNorm: Float = 0.045f,
     val autoTolerance: Float = 0.22f,
@@ -90,12 +133,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val _selectedLayerId = MutableStateFlow<String?>(null)
     val selectedLayerId: StateFlow<String?> = _selectedLayerId.asStateFlow()
 
-    private val _undoStack = MutableStateFlow<List<CanvasProject>>(emptyList())
-    private val _redoStack = MutableStateFlow<List<CanvasProject>>(emptyList())
-    val canUndo: StateFlow<Boolean> = _undoStack.map { it.isNotEmpty() }
+    private val editorHistory = CommandHistoryManager<EditorHistoryState>(maxCapacity = 40)
+    private val _editorHistoryStatus = MutableStateFlow(HistoryStatus())
+    val canUndo: StateFlow<Boolean> = _editorHistoryStatus.map { it.canUndo }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
-    val canRedo: StateFlow<Boolean> = _redoStack.map { it.isNotEmpty() }
+    val canRedo: StateFlow<Boolean> = _editorHistoryStatus.map { it.canRedo }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    val undoActionLabel: StateFlow<String?> = _editorHistoryStatus.map { it.undoLabel }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    val redoActionLabel: StateFlow<String?> = _editorHistoryStatus.map { it.redoLabel }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
@@ -103,11 +150,20 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val _isExporting = MutableStateFlow(false)
     val isExporting: StateFlow<Boolean> = _isExporting.asStateFlow()
 
-    // Decomposer state
+    // Auto-save state & Room persistence coordinator
+    private val autoSaveTracker = ProjectAutoSaveTracker()
+    private val saveMutex = Mutex()
+    private val persistenceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val _autoSaveStatus = MutableStateFlow<AutoSaveStatus>(AutoSaveStatus.Idle)
+    val autoSaveStatus: StateFlow<AutoSaveStatus> = _autoSaveStatus.asStateFlow()
+
+    // Decomposer state & command history
+    private val decomposerHistory = CommandHistoryManager<DecomposerHistoryState<Bitmap>>(maxCapacity = 16)
     private val _decomposerState = MutableStateFlow(DecomposerUiState())
     val decomposerState: StateFlow<DecomposerUiState> = _decomposerState.asStateFlow()
 
-    // Object Remover state
+    // Object Remover state & command history
+    private val removerHistory = CommandHistoryManager<RemoverHistoryState<Bitmap>>(maxCapacity = 24)
     private val _removerState = MutableStateFlow(RemoverUiState())
     val removerState: StateFlow<RemoverUiState> = _removerState.asStateFlow()
 
@@ -115,10 +171,36 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val _isDrawingMode = MutableStateFlow(false)
     val isDrawingMode: StateFlow<Boolean> = _isDrawingMode.asStateFlow()
 
+    // Triggers opening Photo-to-Shape Studio after uploading a photo
+    private val _pendingShapeStudioLayerId = MutableStateFlow<String?>(null)
+    val pendingShapeStudioLayerId: StateFlow<String?> = _pendingShapeStudioLayerId.asStateFlow()
+
     val customFonts = com.example.ui.theme.FontCatalog.customFonts
+    val recentFontIds = com.example.ui.theme.FontCatalog.recentFontIds
 
     init {
         com.example.ui.theme.FontCatalog.ensureCustomFontsLoaded(application)
+        autoSaveTracker.onProjectInitialized(_project.value, alreadyPersisted = false, markDirtyImmediately = false)
+        startAutoSaveLoops()
+    }
+
+    @OptIn(FlowPreview::class)
+    private fun startAutoSaveLoops() {
+        viewModelScope.launch {
+            _project
+                .drop(1)
+                .onEach { proj -> autoSaveTracker.onProjectChanged(proj) }
+                .debounce(3000L)
+                .collect {
+                    persistIfDirty(isBackgroundSave = false)
+                }
+        }
+        viewModelScope.launch {
+            while (true) {
+                delay(4500L)
+                persistIfDirty(isBackgroundSave = false)
+            }
+        }
     }
 
     // --- Preferences ---
@@ -146,21 +228,87 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     // --- Custom Font & .PLP Import/Export ---
-    fun importCustomFont(uri: Uri) {
+    fun importCustomFonts(uris: List<Uri>) {
+        if (uris.isEmpty()) return
         viewModelScope.launch {
-            val imported = withContext(Dispatchers.IO) {
-                com.example.ui.theme.FontCatalog.importCustomFontFromUri(getApplication(), uri)
+            val importedList = withContext(Dispatchers.IO) {
+                uris.mapNotNull { uri ->
+                    com.example.ui.theme.FontCatalog.importCustomFontFromUri(getApplication(), uri)
+                }
             }
-            if (imported == null) {
-                _statusMessage.value = "Invalid font file. Please choose a .ttf or .otf file."
+            if (importedList.isEmpty()) {
+                _statusMessage.value = "Invalid font file. Please choose valid .ttf or .otf font files."
                 return@launch
             }
-            val selId = _selectedLayerId.value
-            val selLayer = _project.value.layers.firstOrNull { it.id == selId }
-            if (selLayer is TextLayer) {
-                updateLayer(selLayer.id) { selLayer.copy(fontId = imported.id) }
+            val latest = importedList.last()
+            applyFontToSelectionOrKeep(latest.id)
+            _statusMessage.value = if (importedList.size == 1) {
+                "Imported font: ${latest.displayName}"
+            } else {
+                "Imported ${importedList.size} custom fonts!"
             }
-            _statusMessage.value = "Imported font: ${imported.displayName}"
+        }
+    }
+
+    fun applyFontToSelectionOrAddText(fontId: String) {
+        com.example.ui.theme.FontCatalog.markFontUsed(fontId)
+        val selId = _selectedLayerId.value
+        val selLayer = _project.value.layers.firstOrNull { it.id == selId }
+        if (selLayer is TextLayer) {
+            updateLayer(selLayer.id, label = "Change Font") { selLayer.copy(fontId = fontId) }
+        } else {
+            val newLayer = TextLayer(name = "Text", text = "PIXELCRAFT", fontId = fontId)
+            executeEditorCommand(AddLayerCommand(newLayer, label = "Add Text"))
+        }
+    }
+
+    private fun applyFontToSelectionOrKeep(fontId: String) {
+        com.example.ui.theme.FontCatalog.markFontUsed(fontId)
+        val selId = _selectedLayerId.value
+        val selLayer = _project.value.layers.firstOrNull { it.id == selId }
+        if (selLayer is TextLayer) {
+            updateLayer(selLayer.id) { selLayer.copy(fontId = fontId) }
+        }
+    }
+
+    fun renameCustomFont(fontId: String, newName: String) {
+        viewModelScope.launch {
+            val renamed = withContext(Dispatchers.IO) {
+                com.example.ui.theme.FontCatalog.renameCustomFont(getApplication(), fontId, newName)
+            }
+            if (renamed == null) {
+                _statusMessage.value = "Could not rename font (name empty or already exists)."
+                return@launch
+            }
+            // Update any text layers in current project referencing the old custom font ID
+            val hasRefs = _project.value.layers.any { it is TextLayer && it.fontId == fontId }
+            if (hasRefs) {
+                _project.value = _project.value.copy(
+                    layers = _project.value.layers.map { l ->
+                        if (l is TextLayer && l.fontId == fontId) l.copy(fontId = renamed.id) else l
+                    }
+                )
+            }
+            _statusMessage.value = "Renamed font to ${renamed.displayName}"
+        }
+    }
+
+    fun deleteCustomFont(fontId: String) {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                com.example.ui.theme.FontCatalog.deleteCustomFont(getApplication(), fontId)
+            }
+            if (ok) {
+                val hasRefs = _project.value.layers.any { it is TextLayer && it.fontId == fontId }
+                if (hasRefs) {
+                    _project.value = _project.value.copy(
+                        layers = _project.value.layers.map { l ->
+                            if (l is TextLayer && l.fontId == fontId) l.copy(fontId = "anton") else l
+                        }
+                    )
+                }
+                _statusMessage.value = "Removed custom font."
+            }
         }
     }
 
@@ -173,10 +321,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             )
             result.onSuccess { loaded ->
                 renderer.invalidateCache()
+                autoSaveTracker.onProjectInitialized(loaded, alreadyPersisted = false, markDirtyImmediately = true)
+                _autoSaveStatus.value = AutoSaveStatus.Idle
                 _project.value = loaded
                 _selectedLayerId.value = loaded.layers.lastOrNull()?.id
-                _undoStack.value = emptyList()
-                _redoStack.value = emptyList()
+                clearEditorHistory()
                 _isDrawingMode.value = false
                 _statusMessage.value = "Imported .plp project (${loaded.layers.size} layers)"
                 onReady()
@@ -233,42 +382,51 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             viewModelScope.launch {
                 val samplePath = projectRepo.copyDrawableToAsset(sampleRes, "tpl_${templateKey}")
                 val fresh = TemplatePresets.createStarterProject(templateKey, samplePath)
+                autoSaveTracker.onProjectInitialized(fresh, alreadyPersisted = false, markDirtyImmediately = false)
+                _autoSaveStatus.value = AutoSaveStatus.Idle
                 _project.value = fresh
                 _selectedLayerId.value = fresh.layers.lastOrNull()?.id
-                _undoStack.value = emptyList()
-                _redoStack.value = emptyList()
+                clearEditorHistory()
                 _isDrawingMode.value = false
                 onReady?.invoke()
             }
         } else {
             val fresh = TemplatePresets.createStarterProject(templateKey)
+            autoSaveTracker.onProjectInitialized(fresh, alreadyPersisted = false, markDirtyImmediately = false)
+            _autoSaveStatus.value = AutoSaveStatus.Idle
             _project.value = fresh
             _selectedLayerId.value = fresh.layers.lastOrNull()?.id
-            _undoStack.value = emptyList()
-            _redoStack.value = emptyList()
+            clearEditorHistory()
             _isDrawingMode.value = false
             onReady?.invoke()
         }
     }
 
-    fun startProjectWithImportedPhoto(uri: Uri, onReady: () -> Unit) {
+    fun consumePendingShapeStudioLayerId() {
+        _pendingShapeStudioLayerId.value = null
+    }
+
+    fun startProjectWithImportedPhoto(
+        uri: Uri,
+        openShapeStudio: Boolean = false,
+        onReady: () -> Unit
+    ) {
         viewModelScope.launch {
             val path = projectRepo.copyUriToAsset(uri, "photo") ?: run {
                 _statusMessage.value = "Could not load selected photo."
                 return@launch
             }
-            val fresh = CanvasProject(
-                id = UUID.randomUUID().toString(),
-                title = "Photo Edit",
-                aspectRatio = AspectRatioPreset.SQUARE,
-                background = CanvasBackground.Solid(0xFF0F111A),
-                layers = listOf(
-                    ImageLayer(
-                        name = "Main Photo",
-                        imagePath = path,
-                        widthNorm = 0.88f,
-                        heightNorm = 0.88f
-                    ),
+            val photoLayer = ImageLayer(
+                name = if (openShapeStudio) "Photo Shape" else "Main Photo",
+                imagePath = path,
+                widthNorm = if (openShapeStudio) 0.68f else 0.88f,
+                heightNorm = if (openShapeStudio) 0.68f else 0.88f
+            )
+            val layers = if (openShapeStudio) {
+                listOf(photoLayer)
+            } else {
+                listOf(
+                    photoLayer,
                     TextLayer(
                         name = "Caption",
                         text = "ADD TEXT",
@@ -277,11 +435,20 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         yNorm = 0.82f
                     )
                 )
+            }
+            val fresh = CanvasProject(
+                id = UUID.randomUUID().toString(),
+                title = if (openShapeStudio) "Photo Shape" else "Photo Edit",
+                aspectRatio = AspectRatioPreset.SQUARE,
+                background = CanvasBackground.Solid(0xFF0F111A),
+                layers = layers
             )
+            autoSaveTracker.onProjectInitialized(fresh, alreadyPersisted = false, markDirtyImmediately = true)
+            _autoSaveStatus.value = AutoSaveStatus.Idle
             _project.value = fresh
-            _selectedLayerId.value = fresh.layers.firstOrNull()?.id
-            _undoStack.value = emptyList()
-            _redoStack.value = emptyList()
+            _selectedLayerId.value = photoLayer.id
+            clearEditorHistory()
+            _pendingShapeStudioLayerId.value = if (openShapeStudio) photoLayer.id else null
             onReady()
         }
     }
@@ -292,72 +459,124 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 _statusMessage.value = "Failed to open project."
                 return@launch
             }
+            autoSaveTracker.onProjectInitialized(loaded, alreadyPersisted = true)
+            _autoSaveStatus.value = AutoSaveStatus.Saved(loaded.updatedAt)
             _project.value = loaded
             _selectedLayerId.value = loaded.layers.lastOrNull()?.id
-            _undoStack.value = emptyList()
-            _redoStack.value = emptyList()
+            clearEditorHistory()
             _isDrawingMode.value = false
             onLoaded()
         }
     }
 
     fun deleteSavedProject(projectId: String) {
+        autoSaveTracker.onProjectDeleted(projectId, _project.value)
         viewModelScope.launch {
             projectRepo.deleteProject(projectId)
         }
     }
 
     fun saveCurrentProject(silent: Boolean = false) {
-        viewModelScope.launch {
-            val current = _project.value
-            val preview = withContext(Dispatchers.Default) {
-                val w = 480
-                val h = (w * (current.aspectRatio.ratioH / current.aspectRatio.ratioW)).toInt().coerceAtLeast(180)
-                renderer.renderProject(current, w, h, drawCheckerboardIfTransparent = true)
-            }
-            projectRepo.saveProject(current, preview)
-            preview.recycle()
-            if (!silent) {
-                _statusMessage.value = "Project saved to Studio"
+        persistenceScope.launch {
+            persistProjectNow(isBackgroundSave = false, showToast = !silent)
+        }
+    }
+
+    fun flushAutoSave() {
+        persistenceScope.launch {
+            persistIfDirty(isBackgroundSave = false)
+        }
+    }
+
+    fun onAppBackgrounded() {
+        persistenceScope.launch {
+            persistIfDirty(isBackgroundSave = true)
+        }
+    }
+
+    private suspend fun persistIfDirty(isBackgroundSave: Boolean) {
+        val current = _project.value
+        if (!autoSaveTracker.shouldAutoSave(current)) return
+        persistProjectNow(isBackgroundSave = isBackgroundSave, showToast = false)
+    }
+
+    private suspend fun persistProjectNow(isBackgroundSave: Boolean, showToast: Boolean) {
+        withContext(NonCancellable) {
+            saveMutex.withLock {
+                val snapshot = _project.value
+                _autoSaveStatus.value = AutoSaveStatus.Saving
+                val preview = withContext(Dispatchers.Default) {
+                    val w = 480
+                    val h = (w * (snapshot.aspectRatio.ratioH / snapshot.aspectRatio.ratioW)).toInt().coerceAtLeast(180)
+                    renderer.renderProject(snapshot, w, h, drawCheckerboardIfTransparent = true)
+                }
+                try {
+                    projectRepo.saveProject(snapshot, preview)
+                    autoSaveTracker.markSaved(snapshot, _project.value)
+                    _autoSaveStatus.value = AutoSaveStatus.Saved(
+                        savedAtMillis = System.currentTimeMillis(),
+                        isBackgroundSave = isBackgroundSave
+                    )
+                    if (showToast) {
+                        _statusMessage.value = "Project saved to Studio"
+                    }
+                } finally {
+                    preview.recycle()
+                }
             }
         }
     }
 
-    // --- Undo / Redo Core ---
-    private fun pushUndo(snapshot: CanvasProject = _project.value) {
-        val updated = (_undoStack.value + snapshot).takeLast(40)
-        _undoStack.value = updated
-        _redoStack.value = emptyList()
+    override fun onCleared() {
+        if (autoSaveTracker.shouldAutoSave(_project.value)) {
+            persistenceScope.launch {
+                persistIfDirty(isBackgroundSave = true)
+            }
+        }
+        super.onCleared()
+    }
+
+    // --- Undo / Redo Core (Command Pattern) ---
+    private fun currentEditorHistoryState(): EditorHistoryState = EditorHistoryState(
+        project = _project.value,
+        selectedLayerId = _selectedLayerId.value
+    )
+
+    private fun applyEditorHistoryState(state: EditorHistoryState) {
+        _project.value = state.project
+        _selectedLayerId.value = state.selectedLayerId
+        _editorHistoryStatus.value = editorHistory.status()
+    }
+
+    private fun executeEditorCommand(command: UndoableCommand<EditorHistoryState>) {
+        val next = editorHistory.executeAndRecord(command, currentEditorHistoryState())
+        applyEditorHistoryState(next)
+    }
+
+    private fun clearEditorHistory() {
+        editorHistory.clear()
+        _editorHistoryStatus.value = editorHistory.status()
     }
 
     fun commitHistorySnapshot(previousProject: CanvasProject) {
-        if (previousProject != _project.value) {
-            pushUndo(previousProject)
-        }
+        val prevState = EditorHistoryState(
+            project = previousProject,
+            selectedLayerId = _selectedLayerId.value
+        )
+        val currState = currentEditorHistoryState()
+        val cmd = EditorCommandFactory.fromProjectDiff(prevState, currState) ?: return
+        editorHistory.recordAlreadyExecuted(cmd)
+        _editorHistoryStatus.value = editorHistory.status()
     }
 
     fun undo() {
-        val stack = _undoStack.value
-        if (stack.isEmpty()) return
-        val prev = stack.last()
-        _redoStack.value = (_redoStack.value + _project.value).takeLast(40)
-        _undoStack.value = stack.dropLast(1)
-        _project.value = prev
-        if (_selectedLayerId.value != null && prev.layers.none { it.id == _selectedLayerId.value }) {
-            _selectedLayerId.value = prev.layers.lastOrNull()?.id
-        }
+        val result = editorHistory.undo(currentEditorHistoryState()) ?: return
+        applyEditorHistoryState(result.state)
     }
 
     fun redo() {
-        val stack = _redoStack.value
-        if (stack.isEmpty()) return
-        val next = stack.last()
-        _undoStack.value = (_undoStack.value + _project.value).takeLast(40)
-        _redoStack.value = stack.dropLast(1)
-        _project.value = next
-        if (_selectedLayerId.value != null && next.layers.none { it.id == _selectedLayerId.value }) {
-            _selectedLayerId.value = next.layers.lastOrNull()?.id
-        }
+        val result = editorHistory.redo(currentEditorHistoryState()) ?: return
+        applyEditorHistoryState(result.state)
     }
 
     // --- Editor Mutations ---
@@ -370,30 +589,37 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateProjectTitle(title: String) {
-        pushUndo()
-        _project.value = _project.value.copy(title = title.ifBlank { "Untitled Design" })
+        val prev = currentEditorHistoryState()
+        val nextTitle = title.ifBlank { "Untitled Design" }
+        if (prev.project.title == nextTitle) return
+        val next = prev.copy(project = prev.project.copy(title = nextTitle))
+        executeEditorCommand(ProjectSnapshotCommand(prev, next, label = "Rename Project"))
     }
 
     fun setAspectRatio(preset: AspectRatioPreset) {
-        pushUndo()
-        _project.value = _project.value.copy(aspectRatio = preset)
+        val prev = currentEditorHistoryState()
+        if (prev.project.aspectRatio == preset) return
+        val next = prev.copy(project = prev.project.copy(aspectRatio = preset))
+        executeEditorCommand(ProjectSnapshotCommand(prev, next, label = "Change Aspect Ratio"))
     }
 
     fun setBackground(bg: CanvasBackground) {
-        pushUndo()
-        _project.value = _project.value.copy(background = bg)
+        val prev = currentEditorHistoryState()
+        if (prev.project.background == bg) return
+        val next = prev.copy(project = prev.project.copy(background = bg))
+        executeEditorCommand(ProjectSnapshotCommand(prev, next, label = "Change Background"))
     }
 
     fun setBackgroundImageFromUri(uri: Uri) {
         viewModelScope.launch {
             val path = projectRepo.copyUriToAsset(uri, "bg") ?: return@launch
-            pushUndo()
-            _project.value = _project.value.copy(background = CanvasBackground.Image(path))
+            val prev = currentEditorHistoryState()
+            val next = prev.copy(project = prev.project.copy(background = CanvasBackground.Image(path)))
+            executeEditorCommand(ProjectSnapshotCommand(prev, next, label = "Change Background Photo"))
         }
     }
 
     fun addTextLayer(text: String = "NEW TEXT", preset: TextStylePreset? = null) {
-        pushUndo()
         val layer = if (preset != null) {
             TextLayer(
                 name = text.take(16),
@@ -414,22 +640,18 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             TextLayer(name = text.take(16), text = text)
         }
-        _project.value = _project.value.copy(layers = _project.value.layers + layer)
-        _selectedLayerId.value = layer.id
+        executeEditorCommand(AddLayerCommand(layer, label = "Add Text"))
     }
 
     fun addShapeLayer(shapeType: ShapeType) {
-        pushUndo()
         val layer = ShapeLayer(
             name = shapeType.label,
             shapeType = shapeType
         )
-        _project.value = _project.value.copy(layers = _project.value.layers + layer)
-        _selectedLayerId.value = layer.id
+        executeEditorCommand(AddLayerCommand(layer, label = "Add ${shapeType.label}"))
     }
 
     fun addStickerLayer(stickerType: StickerType) {
-        pushUndo()
         val primary = when (stickerType) {
             StickerType.BADGE_LIVE, StickerType.ICON_PLAY, StickerType.ICON_ARROW_RED -> 0xFFFF1744
             StickerType.BADGE_NEW, StickerType.ICON_VERIFIED -> 0xFF00E5FF
@@ -443,42 +665,94 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             labelText = stickerType.defaultText,
             primaryColorArgb = primary
         )
-        _project.value = _project.value.copy(layers = _project.value.layers + layer)
-        _selectedLayerId.value = layer.id
+        executeEditorCommand(AddLayerCommand(layer, label = "Add ${stickerType.label}"))
     }
 
-    fun addImageLayerFromUri(uri: Uri) {
+    fun addImageLayerFromUri(uri: Uri, openShapeStudio: Boolean = false) {
         viewModelScope.launch {
             val path = projectRepo.copyUriToAsset(uri, "img") ?: run {
                 _statusMessage.value = "Unable to import image."
                 return@launch
             }
-            pushUndo()
-            val layer = ImageLayer(name = "Photo Layer", imagePath = path)
-            _project.value = _project.value.copy(layers = _project.value.layers + layer)
-            _selectedLayerId.value = layer.id
+            val layer = ImageLayer(
+                name = if (openShapeStudio) "Photo Shape" else "Photo Layer",
+                imagePath = path
+            )
+            executeEditorCommand(AddLayerCommand(layer, label = if (openShapeStudio) "Add Photo Shape" else "Add Image"))
+            if (openShapeStudio) {
+                _pendingShapeStudioLayerId.value = layer.id
+            }
+        }
+    }
+
+    fun replaceImageLayerPhotoFromUri(layerId: String, uri: Uri) {
+        viewModelScope.launch {
+            val path = projectRepo.copyUriToAsset(uri, "img") ?: run {
+                _statusMessage.value = "Unable to load replacement photo."
+                return@launch
+            }
+            updateLayer(layerId, label = "Change Photo") { layer ->
+                if (layer is ImageLayer) layer.copy(imagePath = path) else layer
+            }
+        }
+    }
+
+    fun aiIsolateSelectedImageBackground(layerId: String) {
+        val target = _project.value.layers.firstOrNull { it.id == layerId } as? ImageLayer ?: return
+        viewModelScope.launch {
+            _statusMessage.value = "AI removing background for cutout..."
+            try {
+                val src = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(target.imagePath) }
+                    ?: throw IllegalStateException("Could not load image layer.")
+                val cutout = try {
+                    aiService.aiIsolateSubject(src)
+                } finally {
+                    src.recycle()
+                }
+                val newPath = projectRepo.saveBitmapAsset(cutout, "cutout")
+                cutout.recycle()
+                renderer.invalidateCache(target.imagePath)
+                updateLayer(layerId, label = "AI Subject Cutout") { l ->
+                    if (l is ImageLayer) l.copy(imagePath = newPath, rimGlowEnabled = true) else l
+                }
+                _statusMessage.value = "Subject cutout ready with Rim Glow!"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _statusMessage.value = "Cutout failed: ${e.localizedMessage}"
+            }
         }
     }
 
     fun addDrawingStroke(stroke: DrawStroke) {
-        pushUndo()
-        val existing = _project.value.layers.lastOrNull()
-        val updatedLayers = if (existing is DrawingLayer && !existing.isLocked) {
-            _project.value.layers.dropLast(1) + existing.copy(strokes = existing.strokes + stroke)
-        } else {
-            val drawLayer = DrawingLayer(name = "Sketch", strokes = listOf(stroke))
-            _project.value.layers + drawLayer
-        }
-        _project.value = _project.value.copy(layers = updatedLayers)
-        _selectedLayerId.value = updatedLayers.last().id
+        val drawLayer = DrawingLayer(name = "Sketch", strokes = listOf(stroke))
+        executeEditorCommand(AddDrawingStrokeCommand(stroke = stroke, newLayerTemplate = drawLayer))
     }
 
-    fun updateLayer(layerId: String, recordUndo: Boolean = true, transform: (EditorLayer) -> EditorLayer) {
+    fun updateLayer(
+        layerId: String,
+        recordUndo: Boolean = true,
+        label: String? = null,
+        transform: (EditorLayer) -> EditorLayer
+    ) {
         val current = _project.value
         val target = current.layers.firstOrNull { it.id == layerId } ?: return
-        if (recordUndo) pushUndo(current)
-        val updated = current.layers.map { if (it.id == layerId) transform(target) else it }
-        _project.value = current.copy(layers = updated)
+        val after = transform(target)
+        if (after == target) return
+        if (recordUndo) {
+            val cmdLabel = label ?: EditorCommandFactory.inferLayerEditLabel(target, after)
+            executeEditorCommand(
+                ModifyLayerCommand(
+                    layerId = layerId,
+                    beforeLayer = target,
+                    afterLayer = after,
+                    label = cmdLabel
+                )
+            )
+        } else {
+            val updated = current.layers.map { if (it.id == layerId) after else it }
+            _project.value = current.copy(layers = updated)
+        }
     }
 
     fun updateLayerTransformTransient(
@@ -546,7 +820,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun duplicateLayer(layerId: String) {
         val current = _project.value
         val src = current.layers.firstOrNull { it.id == layerId } ?: return
-        pushUndo(current)
         val newId = UUID.randomUUID().toString()
         val copy = when (src) {
             is TextLayer -> src.copy(id = newId, name = "${src.name} Copy", xNorm = (src.xNorm + 0.05f).coerceAtMost(0.92f), yNorm = (src.yNorm + 0.05f).coerceAtMost(0.92f))
@@ -555,50 +828,56 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             is ImageLayer -> src.copy(id = newId, name = "${src.name} Copy", xNorm = (src.xNorm + 0.05f).coerceAtMost(0.92f), yNorm = (src.yNorm + 0.05f).coerceAtMost(0.92f))
             is DrawingLayer -> src.copy(id = newId, name = "${src.name} Copy")
         }
-        _project.value = current.copy(layers = current.layers + copy)
-        _selectedLayerId.value = newId
+        executeEditorCommand(DuplicateLayerCommand(sourceLayerId = layerId, duplicatedLayer = copy))
     }
 
     fun deleteLayer(layerId: String) {
-        val current = _project.value
-        pushUndo(current)
-        val remaining = current.layers.filterNot { it.id == layerId }
-        _project.value = current.copy(layers = remaining)
-        if (_selectedLayerId.value == layerId) {
-            _selectedLayerId.value = remaining.lastOrNull()?.id
-        }
+        val target = _project.value.layers.firstOrNull { it.id == layerId } ?: return
+        executeEditorCommand(DeleteLayerCommand(layerId = layerId, label = "Delete ${target.name}"))
     }
 
     fun moveLayerOrder(layerId: String, delta: Int) {
-        val layers = _project.value.layers.toMutableList()
+        val layers = _project.value.layers
         val idx = layers.indexOfFirst { it.id == layerId }
         if (idx == -1) return
         val newIdx = (idx + delta).coerceIn(0, layers.lastIndex)
         if (newIdx == idx) return
-        pushUndo()
-        val item = layers.removeAt(idx)
-        layers.add(newIdx, item)
-        _project.value = _project.value.copy(layers = layers)
+        executeEditorCommand(
+            ReorderLayerCommand(
+                layerId = layerId,
+                fromIndex = idx,
+                toIndex = newIdx,
+                label = if (delta > 0) "Move Layer Up" else "Move Layer Down"
+            )
+        )
     }
 
     fun bringToFront(layerId: String) {
-        val layers = _project.value.layers.toMutableList()
+        val layers = _project.value.layers
         val idx = layers.indexOfFirst { it.id == layerId }
         if (idx == -1 || idx == layers.lastIndex) return
-        pushUndo()
-        val item = layers.removeAt(idx)
-        layers.add(item)
-        _project.value = _project.value.copy(layers = layers)
+        executeEditorCommand(
+            ReorderLayerCommand(
+                layerId = layerId,
+                fromIndex = idx,
+                toIndex = layers.lastIndex,
+                label = "Bring to Front"
+            )
+        )
     }
 
     fun sendToBack(layerId: String) {
-        val layers = _project.value.layers.toMutableList()
+        val layers = _project.value.layers
         val idx = layers.indexOfFirst { it.id == layerId }
         if (idx <= 0) return
-        pushUndo()
-        val item = layers.removeAt(idx)
-        layers.add(0, item)
-        _project.value = _project.value.copy(layers = layers)
+        executeEditorCommand(
+            ReorderLayerCommand(
+                layerId = layerId,
+                fromIndex = idx,
+                toIndex = 0,
+                label = "Send to Back"
+            )
+        )
     }
 
     // --- Export HD ---
@@ -684,13 +963,45 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         loadDecomposerFromPath(layer.imagePath)
     }
 
+    private fun currentDecomposerHistoryState(): DecomposerHistoryState<Bitmap> {
+        val s = _decomposerState.value
+        return DecomposerHistoryState(
+            workingBitmap = s.workingBitmap,
+            elements = s.elements,
+            selectedElementId = s.selectedElementId,
+            separatedLayers = s.separatedLayers
+        )
+    }
+
+    private fun applyDecomposerHistoryState(
+        historyState: DecomposerHistoryState<Bitmap>,
+        aiState: AiTaskState = AiTaskState.Idle
+    ) {
+        val status = decomposerHistory.status()
+        _decomposerState.update {
+            it.copy(
+                workingBitmap = historyState.workingBitmap,
+                elements = historyState.elements,
+                selectedElementId = historyState.selectedElementId,
+                separatedLayers = historyState.separatedLayers,
+                canUndo = status.canUndo,
+                canRedo = status.canRedo,
+                undoLabel = status.undoLabel,
+                redoLabel = status.redoLabel,
+                aiState = aiState
+            )
+        }
+    }
+
     private fun loadDecomposerFromPath(path: String) {
         viewModelScope.launch {
             val bmp = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(path) } ?: return@launch
+            decomposerHistory.clear()
             _decomposerState.value = DecomposerUiState(
                 sourceImagePath = path,
                 workingBitmap = bmp,
-                undoBitmaps = emptyList(),
+                canUndo = false,
+                canRedo = false,
                 elements = emptyList(),
                 selectedElementId = null,
                 separatedLayers = emptyList(),
@@ -739,12 +1050,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             ymax = ymax.coerceIn(ymin + 30, 1000),
             xmax = xmax.coerceIn(xmin + 30, 1000)
         )
-        _decomposerState.update {
-            it.copy(
-                elements = it.elements + el,
-                selectedElementId = el.id
-            )
-        }
+        val next = decomposerHistory.executeAndRecord(
+            AddManualElementBoxCommand(el),
+            currentDecomposerHistoryState()
+        )
+        applyDecomposerHistoryState(next, _decomposerState.value.aiState)
     }
 
     fun separateTappedElement(
@@ -798,17 +1108,20 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
                 // Clean-fill the region from the background thumbnail
                 val cleanedBg = cleanElementRegionFromBitmap(bmp, element, useAiCleanFill)
-                _decomposerState.update { state ->
-                    state.copy(
-                        workingBitmap = cleanedBg,
-                        undoBitmaps = (state.undoBitmaps + bmp).takeLast(12),
-                        elements = state.elements.map {
-                            if (it.id == element.id) it.copy(isSeparated = true) else it
-                        },
-                        separatedLayers = state.separatedLayers + newLayer,
-                        aiState = AiTaskState.Success("Separated \"${element.label}\" as editable layer!")
-                    )
-                }
+                val cmd = DecomposeElementCommand(
+                    previousBitmap = bmp,
+                    nextBitmap = cleanedBg,
+                    elementId = element.id,
+                    markSeparated = true,
+                    markDeleted = false,
+                    addedLayer = newLayer,
+                    label = "Separate \"${element.label}\""
+                )
+                val next = decomposerHistory.executeAndRecord(cmd, currentDecomposerHistoryState())
+                applyDecomposerHistoryState(
+                    next,
+                    AiTaskState.Success("Separated \"${element.label}\" as editable layer!")
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -831,17 +1144,20 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             }
             try {
                 val cleaned = cleanElementRegionFromBitmap(bmp, element, useAiCleanFill)
-                _decomposerState.update { state ->
-                    state.copy(
-                        workingBitmap = cleaned,
-                        undoBitmaps = (state.undoBitmaps + bmp).takeLast(12),
-                        elements = state.elements.map {
-                            if (it.id == element.id) it.copy(isDeleted = true) else it
-                        },
-                        selectedElementId = null,
-                        aiState = AiTaskState.Success("Deleted \"${element.label}\" from image.")
-                    )
-                }
+                val cmd = DecomposeElementCommand(
+                    previousBitmap = bmp,
+                    nextBitmap = cleaned,
+                    elementId = element.id,
+                    markSeparated = false,
+                    markDeleted = true,
+                    addedLayer = null,
+                    label = "Delete \"${element.label}\""
+                )
+                val next = decomposerHistory.executeAndRecord(cmd, currentDecomposerHistoryState())
+                applyDecomposerHistoryState(
+                    next,
+                    AiTaskState.Success("Deleted \"${element.label}\" from image.")
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -877,13 +1193,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun undoDecomposerEdit() {
-        val state = _decomposerState.value
-        val prev = state.undoBitmaps.lastOrNull() ?: return
-        _decomposerState.value = state.copy(
-            workingBitmap = prev,
-            undoBitmaps = state.undoBitmaps.dropLast(1),
-            aiState = AiTaskState.Idle
-        )
+        val res = decomposerHistory.undo(currentDecomposerHistoryState()) ?: return
+        applyDecomposerHistoryState(res.state, AiTaskState.Idle)
+    }
+
+    fun redoDecomposerEdit() {
+        val res = decomposerHistory.redo(currentDecomposerHistoryState()) ?: return
+        applyDecomposerHistoryState(res.state, AiTaskState.Idle)
     }
 
     fun openDecomposedInEditor(onReady: () -> Unit) {
@@ -947,10 +1263,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 background = CanvasBackground.Image(bgPath),
                 layers = finalLayers
             )
+            autoSaveTracker.onProjectInitialized(project, alreadyPersisted = false, markDirtyImmediately = true)
+            _autoSaveStatus.value = AutoSaveStatus.Idle
             _project.value = project
             _selectedLayerId.value = finalLayers.lastOrNull()?.id
-            _undoStack.value = emptyList()
-            _redoStack.value = emptyList()
+            clearEditorHistory()
             onReady()
         }
     }
@@ -959,10 +1276,49 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     // EXTRA FEATURE 2: OBJECT REMOVER (Manual Brush & Auto Smart Brush)
     // =========================================================================
 
+    private fun currentRemoverHistoryState(): RemoverHistoryState<Bitmap> {
+        val s = _removerState.value
+        return RemoverHistoryState(
+            currentBitmap = s.currentBitmap,
+            manualStrokes = s.manualStrokes,
+            autoMasks = s.autoMasks
+        )
+    }
+
+    private fun applyRemoverHistoryState(
+        historyState: RemoverHistoryState<Bitmap>,
+        aiState: AiTaskState = _removerState.value.aiState
+    ) {
+        val status = removerHistory.status()
+        _removerState.update {
+            it.copy(
+                currentBitmap = historyState.currentBitmap,
+                manualStrokes = historyState.manualStrokes,
+                autoMasks = historyState.autoMasks,
+                canUndo = status.canUndo,
+                canRedo = status.canRedo,
+                undoLabel = status.undoLabel,
+                redoLabel = status.redoLabel,
+                undoCount = status.undoCount,
+                redoCount = status.redoCount,
+                aiState = aiState
+            )
+        }
+    }
+
+    private fun executeRemoverCommand(
+        command: UndoableCommand<RemoverHistoryState<Bitmap>>,
+        aiState: AiTaskState = _removerState.value.aiState
+    ) {
+        val next = removerHistory.executeAndRecord(command, currentRemoverHistoryState())
+        applyRemoverHistoryState(next, aiState)
+    }
+
     fun loadRemoverFromUri(uri: Uri) {
         viewModelScope.launch {
             val path = projectRepo.copyUriToAsset(uri, "rem") ?: return@launch
             val bmp = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(path) } ?: return@launch
+            removerHistory.clear()
             _removerState.value = RemoverUiState(
                 sourceLayerId = null,
                 currentBitmap = bmp,
@@ -975,6 +1331,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val path = projectRepo.copyDrawableToAsset(resId, "rem_sample") ?: return@launch
             val bmp = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(path) } ?: return@launch
+            removerHistory.clear()
             _removerState.value = RemoverUiState(
                 sourceLayerId = null,
                 currentBitmap = bmp,
@@ -986,6 +1343,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun loadRemoverFromEditorLayer(layer: ImageLayer) {
         viewModelScope.launch {
             val bmp = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(layer.imagePath) } ?: return@launch
+            removerHistory.clear()
             _removerState.value = RemoverUiState(
                 sourceLayerId = layer.id,
                 currentBitmap = bmp,
@@ -1007,7 +1365,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun addManualBrushStroke(stroke: NormalizedBrushStroke) {
-        _removerState.update { it.copy(manualStrokes = it.manualStrokes + stroke) }
+        executeRemoverCommand(AddBrushMaskCommand(stroke))
     }
 
     fun handleAutoBrushTap(xNorm: Float, yNorm: Float) {
@@ -1017,12 +1375,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val maskGrid = withContext(Dispatchers.Default) {
                 BitmapProcessor.computeAutoRegionMask(bmp, xNorm, yNorm, state.autoTolerance)
             }
-            _removerState.update {
-                it.copy(
-                    autoMasks = it.autoMasks + maskGrid,
-                    aiState = AiTaskState.Success("Auto-snapped region selected. Tap Erase to remove!")
-                )
-            }
+            executeRemoverCommand(
+                command = AddAutoMaskCommand(maskGrid, label = "Auto Smart Brush"),
+                aiState = AiTaskState.Success("Auto-snapped region selected. Tap Erase to remove!")
+            )
         }
     }
 
@@ -1039,12 +1395,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val boxMask = withContext(Dispatchers.Default) {
                     BitmapProcessor.buildMaskFromElementBox(bmp.width, bmp.height, detected)
                 }
-                _removerState.update {
-                    it.copy(
-                        autoMasks = it.autoMasks + boxMask,
-                        aiState = AiTaskState.Success("AI selected \"${detected.label}\". Tap AI Remove or Quick Erase!")
-                    )
-                }
+                executeRemoverCommand(
+                    command = AddAutoMaskCommand(boxMask, label = "AI Smart Select (${detected.label})"),
+                    aiState = AiTaskState.Success("AI selected \"${detected.label}\". Tap AI Remove or Quick Erase!")
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1054,23 +1408,27 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun undoRemoverMaskStroke() {
-        _removerState.update { state ->
-            if (state.brushMode == BrushMode.MANUAL && state.manualStrokes.isNotEmpty()) {
-                state.copy(manualStrokes = state.manualStrokes.dropLast(1))
-            } else if (state.autoMasks.isNotEmpty()) {
-                state.copy(autoMasks = state.autoMasks.dropLast(1))
-            } else if (state.manualStrokes.isNotEmpty()) {
-                state.copy(manualStrokes = state.manualStrokes.dropLast(1))
-            } else {
-                state
-            }
+        val state = _removerState.value
+        if (state.manualStrokes.isEmpty() && state.autoMasks.isEmpty()) return
+        val topCmd = removerHistory.peekLastUndoCommand()
+        if (topCmd is AddBrushMaskCommand<*> || topCmd is AddAutoMaskCommand<*>) {
+            undoRemoverResult()
+            return
         }
+        val cmd: UndoableCommand<RemoverHistoryState<Bitmap>> = if (state.brushMode == BrushMode.MANUAL && state.manualStrokes.isNotEmpty()) {
+            RemoveLastBrushMaskCommand()
+        } else if (state.autoMasks.isNotEmpty()) {
+            RemoveLastAutoMaskCommand()
+        } else {
+            RemoveLastBrushMaskCommand()
+        }
+        executeRemoverCommand(cmd)
     }
 
     fun clearRemoverMask() {
-        _removerState.update {
-            it.copy(manualStrokes = emptyList(), autoMasks = emptyList(), aiState = AiTaskState.Idle)
-        }
+        val state = _removerState.value
+        if (state.manualStrokes.isEmpty() && state.autoMasks.isEmpty()) return
+        executeRemoverCommand(ClearMasksCommand(), aiState = AiTaskState.Idle)
     }
 
     fun setCompareOriginal(show: Boolean) {
@@ -1116,18 +1474,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
 
-                _removerState.update {
-                    it.copy(
-                        currentBitmap = resultBmp,
-                        undoStack = (it.undoStack + bmp).takeLast(15),
-                        redoStack = emptyList(),
-                        manualStrokes = emptyList(),
-                        autoMasks = emptyList(),
-                        aiState = AiTaskState.Success(
-                            if (useAiMagic) "AI Magic Removal complete!" else "Quick Erase complete!"
-                        )
+                val cmd = ApplyObjectRemovalCommand(
+                    previousBitmap = bmp,
+                    resultBitmap = resultBmp,
+                    label = if (useAiMagic) "AI Magic Remove" else "Quick Erase"
+                )
+                executeRemoverCommand(
+                    command = cmd,
+                    aiState = AiTaskState.Success(
+                        if (useAiMagic) "AI Magic Removal complete!" else "Quick Erase complete!"
                     )
-                }
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1139,27 +1496,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun undoRemoverResult() {
-        val state = _removerState.value
-        val prev = state.undoStack.lastOrNull() ?: return
-        val curr = state.currentBitmap ?: return
-        _removerState.value = state.copy(
-            currentBitmap = prev,
-            undoStack = state.undoStack.dropLast(1),
-            redoStack = (state.redoStack + curr).takeLast(15),
-            aiState = AiTaskState.Idle
-        )
+        val res = removerHistory.undo(currentRemoverHistoryState()) ?: return
+        applyRemoverHistoryState(res.state, AiTaskState.Idle)
     }
 
     fun redoRemoverResult() {
-        val state = _removerState.value
-        val next = state.redoStack.lastOrNull() ?: return
-        val curr = state.currentBitmap ?: return
-        _removerState.value = state.copy(
-            currentBitmap = next,
-            undoStack = (state.undoStack + curr).takeLast(15),
-            redoStack = state.redoStack.dropLast(1),
-            aiState = AiTaskState.Idle
-        )
+        val res = removerHistory.redo(currentRemoverHistoryState()) ?: return
+        applyRemoverHistoryState(res.state, AiTaskState.Idle)
     }
 
     fun applyRemoverResultToEditor(onDone: () -> Unit) {
@@ -1170,7 +1513,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             renderer.invalidateCache()
             val layerId = state.sourceLayerId
             if (layerId != null && _project.value.layers.any { it.id == layerId }) {
-                updateLayer(layerId) { layer ->
+                updateLayer(layerId, label = "Object Removal") { layer ->
                     if (layer is ImageLayer) layer.copy(imagePath = path) else layer
                 }
             } else {
@@ -1190,10 +1533,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     )
                 )
+                autoSaveTracker.onProjectInitialized(fresh, alreadyPersisted = false, markDirtyImmediately = true)
+                _autoSaveStatus.value = AutoSaveStatus.Idle
                 _project.value = fresh
                 _selectedLayerId.value = fresh.layers.first().id
-                _undoStack.value = emptyList()
-                _redoStack.value = emptyList()
+                clearEditorHistory()
             }
             onDone()
         }

@@ -34,7 +34,8 @@ enum class TemplateCategory(val label: String, val bnLabel: String) {
     BUSINESS("Business", "বিজনেস"),
     PODCAST("Podcast", "পডকাস্ট"),
     FOOD("Food", "ফুড"),
-    MOTIVATION("Motivation", "মোটিভেশন")
+    MOTIVATION("Motivation", "মোটিভেশন"),
+    LOGO("Logo", "লোগো ডিজাইন")
 }
 
 data class DemoTemplateMeta(
@@ -72,7 +73,21 @@ enum class ShapeType(val label: String) {
     SPEECH_BUBBLE("Bubble"),
     HEXAGON("Hexagon"),
     BADGE("Burst"),
-    HEART("Heart")
+    HEART("Heart"),
+    SUNBURST("Sunburst"),
+    CRESCENT("Crescent"),
+    LEAF_PETAL("Leaf/Flame"),
+    RING("Ring"),
+    HALF_CIRCLE("Half Circle"),
+    RIBBON_BAR("Slant Bar"),
+    DIAMOND("Diamond"),
+    SHIELD("Shield")
+}
+
+enum class PhotoShapeMode(val label: String) {
+    PHOTO_IN_SHAPE("Photo in Shape"),
+    SILHOUETTE_SHAPE("Solid Shape"),
+    OUTLINE_STAMP("Bold Outline")
 }
 
 enum class StickerType(val label: String, val defaultText: String) {
@@ -179,7 +194,8 @@ data class TextLayer(
     val bgCornerRadius: Float = 14f,
     val perspectiveX: Float = 0f,
     val perspectiveY: Float = 0f,
-    val curveAngle: Float = 0f
+    val curveAngle: Float = 0f,
+    val skewX: Float = 0f
 ) : EditorLayer
 
 data class ShapeLayer(
@@ -202,7 +218,8 @@ data class ShapeLayer(
     val gradientEndArgb: Long = 0xFF7C4DFF,
     val strokeColorArgb: Long = 0xFFFFFFFF,
     val strokeWidth: Float = 0f,
-    val cornerRadius: Float = 24f
+    val cornerRadius: Float = 24f,
+    val shadowEnabled: Boolean = false
 ) : EditorLayer
 
 data class StickerLayer(
@@ -250,8 +267,26 @@ data class ImageLayer(
     val strokeColorArgb: Long = 0xFFFFFFFF,
     val strokeWidth: Float = 0f,
     val shadowEnabled: Boolean = false,
-    val shadowBlur: Float = 14f
+    val shadowBlur: Float = 14f,
+    val rimGlowEnabled: Boolean = false,
+    val rimGlowColorArgb: Long = 0xFFFFFFFF,
+    val maskShapeType: ShapeType? = null,
+    val photoShapeMode: PhotoShapeMode = PhotoShapeMode.PHOTO_IN_SHAPE,
+    val shapeSquareAspect: Boolean = true,
+    val shapeCornerRadius: Float = 24f,
+    val shapeBoldness: Float = 0f,
+    val shapeThreshold: Float = 0.52f,
+    val shapeInvert: Boolean = false,
+    val shapeTintEnabled: Boolean = false,
+    val shapeFillColorArgb: Long = 0xFF00E5FF
 ) : EditorLayer
+
+fun ImageLayer.effectiveMaskShape(): ShapeType? = maskShapeType ?: when (cropShape) {
+    ImageCropShape.NONE -> null
+    ImageCropShape.CIRCLE -> ShapeType.CIRCLE
+    ImageCropShape.ROUNDED -> ShapeType.ROUNDED_RECT
+    ImageCropShape.DIAMOND -> ShapeType.DIAMOND
+}
 
 data class DrawingLayer(
     override val id: String = UUID.randomUUID().toString(),

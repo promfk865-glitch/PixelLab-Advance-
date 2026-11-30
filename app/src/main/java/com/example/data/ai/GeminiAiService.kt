@@ -225,6 +225,46 @@ class GeminiAiService {
         }
     }
 
+    /**
+     * Isolates the primary foreground person, product, or logo on a flat chroma-green (#00FF00)
+     * background using Gemini Nano Banana 2.1, then keys it to true transparent alpha PNG.
+     */
+    suspend fun aiIsolateSubject(originalBitmap: Bitmap): Bitmap {
+        val scaled = scaleForAi(originalBitmap, 1280)
+        return try {
+            val response = withTimeout(60_000L) {
+                imageEditModel.generateContent(
+                    content {
+                        image(scaled)
+                        text(
+                            "Isolate the main foreground person, subject, or logo from this image with crisp edges. " +
+                                "Replace the entire background with a completely flat, uniform bright chroma-key green (#00FF00) " +
+                                "with no shadows, gradients, or textures on the green background. Keep the foreground subject completely unchanged."
+                        )
+                    }
+                )
+            }
+            val imagePart = response.candidates.firstOrNull()
+                ?.content?.parts?.filterIsInstance<ImagePart>()
+                ?.firstOrNull()
+            val chromaBmp = imagePart?.image
+                ?: throw IllegalStateException("AI model did not return a cutout image.")
+            val cutout = com.example.engine.BitmapProcessor.chromaKeyGreenToTransparent(chromaBmp)
+            chromaBmp.recycle()
+            cutout
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "aiIsolateSubject timed out", e)
+            throw IllegalStateException("AI background removal timed out after 60 seconds.")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "aiIsolateSubject failed", e)
+            throw IllegalStateException(e.localizedMessage ?: "AI background removal failed.", e)
+        } finally {
+            if (scaled !== originalBitmap) scaled.recycle()
+        }
+    }
+
     private fun scaleForAi(src: Bitmap, maxDim: Int): Bitmap {
         val w = src.width
         val h = src.height

@@ -202,6 +202,7 @@ object ProjectSerializer {
                     obj.put("perspectiveX", layer.perspectiveX.toDouble())
                     obj.put("perspectiveY", layer.perspectiveY.toDouble())
                     obj.put("curveAngle", layer.curveAngle.toDouble())
+                    obj.put("skewX", layer.skewX.toDouble())
                 }
                 is ShapeLayer -> {
                     obj.put("layerType", "shape")
@@ -214,6 +215,7 @@ object ProjectSerializer {
                     obj.put("strokeColorArgb", layer.strokeColorArgb)
                     obj.put("strokeWidth", layer.strokeWidth.toDouble())
                     obj.put("cornerRadius", layer.cornerRadius.toDouble())
+                    obj.put("shadowEnabled", layer.shadowEnabled)
                 }
                 is StickerLayer -> {
                     obj.put("layerType", "sticker")
@@ -240,6 +242,17 @@ object ProjectSerializer {
                     obj.put("strokeWidth", layer.strokeWidth.toDouble())
                     obj.put("shadowEnabled", layer.shadowEnabled)
                     obj.put("shadowBlur", layer.shadowBlur.toDouble())
+                    obj.put("rimGlowEnabled", layer.rimGlowEnabled)
+                    obj.put("rimGlowColorArgb", layer.rimGlowColorArgb)
+                    layer.maskShapeType?.let { obj.put("maskShapeType", it.name) }
+                    obj.put("photoShapeMode", layer.photoShapeMode.name)
+                    obj.put("shapeSquareAspect", layer.shapeSquareAspect)
+                    obj.put("shapeCornerRadius", layer.shapeCornerRadius.toDouble())
+                    obj.put("shapeBoldness", layer.shapeBoldness.toDouble())
+                    obj.put("shapeThreshold", layer.shapeThreshold.toDouble())
+                    obj.put("shapeInvert", layer.shapeInvert)
+                    obj.put("shapeTintEnabled", layer.shapeTintEnabled)
+                    obj.put("shapeFillColorArgb", layer.shapeFillColorArgb)
                 }
                 is DrawingLayer -> {
                     obj.put("layerType", "drawing")
@@ -350,7 +363,8 @@ object ProjectSerializer {
                             bgCornerRadius = obj.optDouble("bgCornerRadius", 14.0).toFloat(),
                             perspectiveX = obj.optDouble("perspectiveX", 0.0).toFloat(),
                             perspectiveY = obj.optDouble("perspectiveY", 0.0).toFloat(),
-                            curveAngle = obj.optDouble("curveAngle", 0.0).toFloat()
+                            curveAngle = obj.optDouble("curveAngle", 0.0).toFloat(),
+                            skewX = obj.optDouble("skewX", 0.0).toFloat()
                         )
                     )
                     "shape" -> layers.add(
@@ -366,7 +380,8 @@ object ProjectSerializer {
                             gradientEndArgb = obj.optLong("gradientEndArgb", 0xFF7C4DFF),
                             strokeColorArgb = obj.optLong("strokeColorArgb", 0xFFFFFFFF),
                             strokeWidth = obj.optDouble("strokeWidth", 0.0).toFloat(),
-                            cornerRadius = obj.optDouble("cornerRadius", 24.0).toFloat()
+                            cornerRadius = obj.optDouble("cornerRadius", 24.0).toFloat(),
+                            shadowEnabled = obj.optBoolean("shadowEnabled", false)
                         )
                     )
                     "sticker" -> layers.add(
@@ -400,7 +415,22 @@ object ProjectSerializer {
                             strokeColorArgb = obj.optLong("strokeColorArgb", 0xFFFFFFFF),
                             strokeWidth = obj.optDouble("strokeWidth", 0.0).toFloat(),
                             shadowEnabled = obj.optBoolean("shadowEnabled", false),
-                            shadowBlur = obj.optDouble("shadowBlur", 14.0).toFloat()
+                            shadowBlur = obj.optDouble("shadowBlur", 14.0).toFloat(),
+                            rimGlowEnabled = obj.optBoolean("rimGlowEnabled", false),
+                            rimGlowColorArgb = obj.optLong("rimGlowColorArgb", 0xFFFFFFFF),
+                            maskShapeType = obj.optString("maskShapeType", "").takeIf { it.isNotBlank() }?.let { rawShape ->
+                                runCatching { ShapeType.valueOf(rawShape) }.getOrNull()
+                            },
+                            photoShapeMode = runCatching {
+                                PhotoShapeMode.valueOf(obj.optString("photoShapeMode", PhotoShapeMode.PHOTO_IN_SHAPE.name))
+                            }.getOrDefault(PhotoShapeMode.PHOTO_IN_SHAPE),
+                            shapeSquareAspect = obj.optBoolean("shapeSquareAspect", true),
+                            shapeCornerRadius = obj.optDouble("shapeCornerRadius", 24.0).toFloat(),
+                            shapeBoldness = obj.optDouble("shapeBoldness", 0.0).toFloat(),
+                            shapeThreshold = obj.optDouble("shapeThreshold", 0.52).toFloat(),
+                            shapeInvert = obj.optBoolean("shapeInvert", false),
+                            shapeTintEnabled = obj.optBoolean("shapeTintEnabled", false),
+                            shapeFillColorArgb = obj.optLong("shapeFillColorArgb", 0xFF00E5FF)
                         )
                     )
                     "drawing" -> {

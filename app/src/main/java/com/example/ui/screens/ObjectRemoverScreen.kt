@@ -88,17 +88,23 @@ fun ObjectRemoverScreen(
                 actions = {
                     IconButton(
                         onClick = { viewModel.undoRemoverResult() },
-                        enabled = state.undoStack.isNotEmpty(),
+                        enabled = state.canUndo,
                         modifier = Modifier.testTag("remover_undo_btn")
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo Erase")
+                        Icon(
+                            Icons.AutoMirrored.Filled.Undo,
+                            contentDescription = state.undoLabel?.let { "Undo $it" } ?: "Undo"
+                        )
                     }
                     IconButton(
                         onClick = { viewModel.redoRemoverResult() },
-                        enabled = state.redoStack.isNotEmpty(),
+                        enabled = state.canRedo,
                         modifier = Modifier.testTag("remover_redo_btn")
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo Erase")
+                        Icon(
+                            Icons.AutoMirrored.Filled.Redo,
+                            contentDescription = state.redoLabel?.let { "Redo $it" } ?: "Redo"
+                        )
                     }
                     IconButton(
                         onClick = {
@@ -398,6 +404,20 @@ fun ObjectRemoverScreen(
                         onClick = { viewModel.setCompareOriginal(!state.showOriginalCompare) },
                         label = { Text("Compare") },
                         leadingIcon = { Icon(Icons.Filled.Compare, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                    )
+                }
+
+                if (state.undoCount > 0 || state.redoCount > 0) {
+                    val hintText = buildString {
+                        state.undoLabel?.let { append("Undo: $it") }
+                        if (state.undoLabel != null && state.redoLabel != null) append("  •  ")
+                        state.redoLabel?.let { append("Redo: $it") }
+                    }
+                    Text(
+                        text = hintText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 4.dp)
                     )
                 }
 

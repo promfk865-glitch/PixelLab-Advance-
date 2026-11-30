@@ -6,6 +6,9 @@ import com.example.model.DrawPoint
 import com.example.model.ImageCropShape
 import com.example.model.ImageLayer
 import com.example.model.NormalizedBrushStroke
+import com.example.model.PhotoShapeMode
+import com.example.model.ShapeType
+import com.example.model.effectiveMaskShape
 import kotlin.math.*
 
 object BitmapProcessor {
@@ -360,47 +363,187 @@ object BitmapProcessor {
         return out
     }
 
-    fun applyImageLayerEffects(source: Bitmap, layer: ImageLayer): Bitmap {
-        val w = source.width
-        val h = source.height
-        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
-
-        // Crop shape mask
-        val shapePaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        val rect = RectF(0f, 0f, w.toFloat(), h.toFloat())
-        when (layer.cropShape) {
-            ImageCropShape.NONE -> {}
-            ImageCropShape.CIRCLE -> {
-                val radius = minOf(w, h) / 2f
-                canvas.drawCircle(w / 2f, h / 2f, radius, shapePaint)
-                shapePaint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+    fun buildShapePath(type: ShapeType, rect: RectF, cornerRadius: Float): Path {
+        val path = Path()
+        val cx = rect.centerX()
+        val cy = rect.centerY()
+        val w = rect.width()
+        val h = rect.height()
+        when (type) {
+            ShapeType.RECT -> path.addRect(rect, Path.Direction.CW)
+            ShapeType.ROUNDED_RECT -> path.addRoundRect(rect, cornerRadius, cornerRadius, Path.Direction.CW)
+            ShapeType.CIRCLE -> path.addOval(rect, Path.Direction.CW)
+            ShapeType.TRIANGLE -> {
+                path.moveTo(cx, rect.top)
+                path.lineTo(rect.right, rect.bottom)
+                path.lineTo(rect.left, rect.bottom)
+                path.close()
             }
-            ImageCropShape.ROUNDED -> {
-                val r = minOf(w, h) * 0.14f
-                canvas.drawRoundRect(rect, r, r, shapePaint)
-                shapePaint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
-            }
-            ImageCropShape.DIAMOND -> {
-                val path = Path().apply {
-                    moveTo(w / 2f, 0f)
-                    lineTo(w.toFloat(), h / 2f)
-                    lineTo(w / 2f, h.toFloat())
-                    lineTo(0f, h / 2f)
-                    close()
+            ShapeType.HEXAGON -> {
+                val r = minOf(w, h) / 2f
+                for (i in 0 until 6) {
+                    val angle = Math.toRadians((60 * i - 30).toDouble())
+                    val px = cx + (r * cos(angle)).toFloat()
+                    val py = cy + (r * sin(angle)).toFloat()
+                    if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
                 }
-                canvas.drawPath(path, shapePaint)
-                shapePaint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+                path.close()
+            }
+            ShapeType.STAR -> {
+                val outerR = minOf(w, h) / 2f
+                val innerR = outerR * 0.44f
+                for (i in 0 until 10) {
+                    val r = if (i % 2 == 0) outerR else innerR
+                    val angle = Math.toRadians((36 * i - 90).toDouble())
+                    val px = cx + (r * cos(angle)).toFloat()
+                    val py = cy + (r * sin(angle)).toFloat()
+                    if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                }
+                path.close()
+            }
+            ShapeType.BADGE -> {
+                val outerR = minOf(w, h) / 2f
+                val innerR = outerR * 0.80f
+                val points = 24
+                for (i in 0 until points) {
+                    val r = if (i % 2 == 0) outerR else innerR
+                    val angle = Math.toRadians(((360.0 / points) * i - 90.0))
+                    val px = cx + (r * cos(angle)).toFloat()
+                    val py = cy + (r * sin(angle)).toFloat()
+                    if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                }
+                path.close()
+            }
+            ShapeType.ARROW -> {
+                path.moveTo(rect.left, cy - h * 0.2f)
+                path.lineTo(cx + w * 0.1f, cy - h * 0.2f)
+                path.lineTo(cx + w * 0.1f, rect.top)
+                path.lineTo(rect.right, cy)
+                path.lineTo(cx + w * 0.1f, rect.bottom)
+                path.lineTo(cx + w * 0.1f, cy + h * 0.2f)
+                path.lineTo(rect.left, cy + h * 0.2f)
+                path.close()
+            }
+            ShapeType.SPEECH_BUBBLE -> {
+                val bubbleRect = RectF(rect.left, rect.top, rect.right, rect.bottom - h * 0.22f)
+                path.addRoundRect(bubbleRect, cornerRadius, cornerRadius, Path.Direction.CW)
+                path.moveTo(cx - w * 0.12f, bubbleRect.bottom)
+                path.lineTo(cx - w * 0.22f, rect.bottom)
+                path.lineTo(cx + w * 0.06f, bubbleRect.bottom)
+                path.close()
+            }
+            ShapeType.HEART -> {
+                path.moveTo(cx, rect.bottom - h * 0.08f)
+                path.cubicTo(
+                    rect.left - w * 0.08f, cy + h * 0.15f,
+                    rect.left, rect.top,
+                    cx, rect.top + h * 0.28f
+                )
+                path.cubicTo(
+                    rect.right, rect.top,
+                    rect.right + w * 0.08f, cy + h * 0.15f,
+                    cx, rect.bottom - h * 0.08f
+                )
+                path.close()
+            }
+            ShapeType.SUNBURST -> {
+                val outerR = minOf(w, h) / 2f
+                val innerR = outerR * 0.28f
+                val rays = 32
+                for (i in 0 until rays) {
+                    val r = if (i % 2 == 0) outerR else innerR
+                    val angle = Math.toRadians(((360.0 / rays) * i - 90.0))
+                    val px = cx + (r * cos(angle)).toFloat()
+                    val py = cy + (r * sin(angle)).toFloat()
+                    if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                }
+                path.close()
+            }
+            ShapeType.CRESCENT -> {
+                path.fillType = Path.FillType.EVEN_ODD
+                val r = minOf(w, h) / 2f
+                path.addCircle(cx, cy, r, Path.Direction.CW)
+                path.addCircle(cx + r * 0.36f, cy - r * 0.14f, r * 0.84f, Path.Direction.CW)
+            }
+            ShapeType.LEAF_PETAL -> {
+                path.moveTo(cx, rect.bottom)
+                path.cubicTo(
+                    rect.left - w * 0.12f, cy + h * 0.18f,
+                    rect.left + w * 0.08f, rect.top + h * 0.18f,
+                    cx, rect.top
+                )
+                path.cubicTo(
+                    rect.right - w * 0.08f, rect.top + h * 0.18f,
+                    rect.right + w * 0.12f, cy + h * 0.18f,
+                    cx, rect.bottom
+                )
+                path.close()
+            }
+            ShapeType.RING -> {
+                path.fillType = Path.FillType.EVEN_ODD
+                val outerR = minOf(w, h) / 2f
+                val innerR = outerR * 0.62f
+                path.addCircle(cx, cy, outerR, Path.Direction.CW)
+                path.addCircle(cx, cy, innerR, Path.Direction.CW)
+            }
+            ShapeType.HALF_CIRCLE -> {
+                path.addArc(rect, 180f, 180f)
+                path.close()
+            }
+            ShapeType.RIBBON_BAR -> {
+                val skewOffset = w * 0.14f
+                path.moveTo(rect.left + skewOffset, rect.top)
+                path.lineTo(rect.right, rect.top)
+                path.lineTo(rect.right - skewOffset, rect.bottom)
+                path.lineTo(rect.left, rect.bottom)
+                path.close()
+            }
+            ShapeType.DIAMOND -> {
+                path.moveTo(cx, rect.top)
+                path.lineTo(rect.right, cy)
+                path.lineTo(cx, rect.bottom)
+                path.lineTo(rect.left, cy)
+                path.close()
+            }
+            ShapeType.SHIELD -> {
+                path.moveTo(cx, rect.top)
+                path.lineTo(rect.right - w * 0.08f, rect.top + h * 0.16f)
+                path.lineTo(rect.right - w * 0.08f, cy + h * 0.08f)
+                path.cubicTo(
+                    rect.right - w * 0.08f, rect.bottom - h * 0.18f,
+                    cx + w * 0.18f, rect.bottom - h * 0.06f,
+                    cx, rect.bottom
+                )
+                path.cubicTo(
+                    cx - w * 0.18f, rect.bottom - h * 0.06f,
+                    rect.left + w * 0.08f, rect.bottom - h * 0.18f,
+                    rect.left + w * 0.08f, cy + h * 0.08f
+                )
+                path.lineTo(rect.left + w * 0.08f, rect.top + h * 0.16f)
+                path.close()
             }
         }
+        return path
+    }
+
+    fun applyImageLayerEffects(source: Bitmap, layer: ImageLayer, maxOutputDim: Int = 1280): Bitmap {
+        val effectiveShape = layer.effectiveMaskShape()
+        val cropRect = ShapeMaskMath.computeCenterCropRect(
+            srcWidth = source.width,
+            srcHeight = source.height,
+            squareCrop = effectiveShape != null && layer.shapeSquareAspect
+        )
+
+        val maxSide = maxOf(cropRect.width, cropRect.height)
+        val downScale = if (maxSide > maxOutputDim) maxOutputDim.toFloat() / maxSide.toFloat() else 1f
+        val w = (cropRect.width * downScale).roundToInt().coerceAtLeast(2)
+        val h = (cropRect.height * downScale).roundToInt().coerceAtLeast(2)
 
         // ColorMatrix for brightness, contrast, saturation, hue
         val cm = ColorMatrix()
-        // Saturation
         val satMatrix = ColorMatrix().apply { setSaturation(layer.saturation) }
         cm.postConcat(satMatrix)
 
-        // Contrast & Brightness
         val c = layer.contrast
         val b = layer.brightness * 255f
         val t = (1f - c) * 128f + b
@@ -414,7 +557,6 @@ object BitmapProcessor {
         )
         cm.postConcat(bcMatrix)
 
-        // Hue rotation
         if (abs(layer.hue) > 0.5f) {
             val angle = layer.hue * PI.toFloat() / 180f
             val cosVal = cos(angle)
@@ -442,25 +584,52 @@ object BitmapProcessor {
             cm.postConcat(hueMatrix)
         }
 
+        // Step 1: Render color-adjusted, center-cropped base bitmap
+        val adjusted = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val adjCanvas = Canvas(adjusted)
+        val srcRect = Rect(cropRect.left, cropRect.top, cropRect.right, cropRect.bottom)
+        val dstRect = RectF(0f, 0f, w.toFloat(), h.toFloat())
         val drawPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
             colorFilter = ColorMatrixColorFilter(cm)
-            if (layer.cropShape != ImageCropShape.NONE) {
-                xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
-            }
         }
-        canvas.drawBitmap(source, 0f, 0f, drawPaint)
+        adjCanvas.drawBitmap(source, srcRect, dstRect, drawPaint)
 
-        // Optional color tint overlay
+        // Step 2: Optional Photo-to-Shape Silhouette or Bold Outline extraction
+        val shapedContent = if (layer.photoShapeMode != PhotoShapeMode.PHOTO_IN_SHAPE) {
+            val extracted = extractSilhouetteOrOutlineBitmap(adjusted, layer)
+            adjusted.recycle()
+            extracted
+        } else {
+            adjusted
+        }
+
+        // Step 3: Optional Vector Shape Mask (Circle, Star, Heart, Hexagon, Shield, etc.)
+        val out = if (effectiveShape != null) {
+            val masked = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val mCanvas = Canvas(masked)
+            val cornerPx = (layer.shapeCornerRadius / 200f) * minOf(w, h)
+            val path = buildShapePath(effectiveShape, dstRect, cornerPx)
+            val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+            mCanvas.drawPath(path, maskPaint)
+            maskPaint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+            mCanvas.drawBitmap(shapedContent, 0f, 0f, maskPaint)
+            shapedContent.recycle()
+            masked
+        } else {
+            shapedContent
+        }
+
+        // Step 4: Optional color tint & vignette (SRC_ATOP preserves transparent shape mask)
+        val fxCanvas = Canvas(out)
         if (layer.tintAlpha > 0.01f) {
             val tintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = layer.tintColorArgb.toInt()
                 alpha = (layer.tintAlpha * 200).toInt().coerceIn(0, 255)
                 xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
             }
-            canvas.drawRect(rect, tintPaint)
+            fxCanvas.drawRect(dstRect, tintPaint)
         }
 
-        // Optional vignette
         if (layer.vignette > 0.01f) {
             val maxR = hypot(w / 2f, h / 2f)
             val vigPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -475,9 +644,201 @@ object BitmapProcessor {
                 )
                 xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
             }
-            canvas.drawRect(rect, vigPaint)
+            fxCanvas.drawRect(dstRect, vigPaint)
         }
 
+        return out
+    }
+
+    /**
+     * Converts any photo into a solid Silhouette or Bold Outline Stamp bitmap with fast
+     * 2-pass morphological dilation controlled by [ImageLayer.shapeBoldness].
+     */
+    private fun extractSilhouetteOrOutlineBitmap(source: Bitmap, layer: ImageLayer): Bitmap {
+        val w = source.width
+        val h = source.height
+        val pixels = IntArray(w * h)
+        source.getPixels(pixels, 0, w, 0, 0, w, h)
+
+        val lum = FloatArray(w * h)
+        val alpha = IntArray(w * h)
+        var transparentCount = 0
+        for (i in pixels.indices) {
+            val c = pixels[i]
+            val a = Color.alpha(c)
+            alpha[i] = a
+            if (a < 32) transparentCount++
+            lum[i] = (0.299f * Color.red(c) + 0.587f * Color.green(c) + 0.114f * Color.blue(c)) / 255f
+        }
+        val hasAlphaCutout = transparentCount > (pixels.size * 0.05f)
+
+        // Sample border luminance to infer whether photo background is light or dark
+        var borderSum = 0f
+        var borderCnt = 0
+        for (x in 0 until w step maxOf(1, w / 24)) {
+            borderSum += lum[x]
+            borderSum += lum[(h - 1) * w + x]
+            borderCnt += 2
+        }
+        for (y in 0 until h step maxOf(1, h / 24)) {
+            borderSum += lum[y * w]
+            borderSum += lum[y * w + (w - 1)]
+            borderCnt += 2
+        }
+        val borderLum = if (borderCnt > 0) borderSum / borderCnt else 0.5f
+
+        val fgMask = BooleanArray(w * h)
+        val isOutlineMode = layer.photoShapeMode == PhotoShapeMode.OUTLINE_STAMP
+        for (y in 0 until h) {
+            val yPrev = (y - 1).coerceAtLeast(0)
+            val yNext = (y + 1).coerceAtMost(h - 1)
+            for (x in 0 until w) {
+                val xPrev = (x - 1).coerceAtLeast(0)
+                val xNext = (x + 1).coerceAtMost(w - 1)
+                val idx = y * w + x
+                val edgeMag = if (isOutlineMode) {
+                    val gx = abs(lum[y * w + xNext] - lum[y * w + xPrev])
+                    val gy = abs(lum[yNext * w + x] - lum[yPrev * w + x])
+                    val ga = abs(alpha[y * w + xNext] - alpha[y * w + xPrev]) / 255f +
+                        abs(alpha[yNext * w + x] - alpha[yPrev * w + x]) / 255f
+                    (gx + gy + ga * 0.8f).coerceIn(0f, 1.5f)
+                } else 0f
+
+                fgMask[idx] = ShapeMaskMath.classifyShapePixel(
+                    lum = lum[idx],
+                    alpha = alpha[idx],
+                    borderLum = borderLum,
+                    edgeMag = edgeMag,
+                    mode = layer.photoShapeMode,
+                    threshold = layer.shapeThreshold,
+                    invert = layer.shapeInvert,
+                    hasAlphaCutout = hasAlphaCutout
+                )
+            }
+        }
+
+        // Fast separable morphological dilation for shape boldness ("বোল্ড করা")
+        val boldRadiusPx = ((layer.shapeBoldness / 14f) * (minOf(w, h) * 0.032f))
+            .roundToInt()
+            .coerceIn(0, 24)
+        val finalMask = if (boldRadiusPx > 0) dilateMaskSeparable(fgMask, w, h, boldRadiusPx) else fgMask
+
+        // Soft 3x3 alpha coverage for crisp anti-aliased shape edges
+        val outPixels = IntArray(w * h)
+        val tintRgb = layer.shapeFillColorArgb.toInt() and 0x00FFFFFF
+        val useSolidFill = layer.shapeTintEnabled
+
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val idx = y * w + x
+                if (finalMask[idx]) {
+                    outPixels[idx] = if (useSolidFill) {
+                        (0xFF shl 24) or tintRgb
+                    } else {
+                        val orig = pixels[idx]
+                        if (Color.alpha(orig) < 128) (0xFF shl 24) or (orig and 0x00FFFFFF) else orig
+                    }
+                } else if (x in 1 until w - 1 && y in 1 until h - 1) {
+                    var neighbors = 0
+                    if (finalMask[idx - 1]) neighbors++
+                    if (finalMask[idx + 1]) neighbors++
+                    if (finalMask[idx - w]) neighbors++
+                    if (finalMask[idx + w]) neighbors++
+                    if (neighbors > 0) {
+                        val edgeAlpha = (neighbors * 48).coerceIn(0, 200)
+                        val rgb = if (useSolidFill) tintRgb else (pixels[idx] and 0x00FFFFFF)
+                        outPixels[idx] = (edgeAlpha shl 24) or rgb
+                    } else {
+                        outPixels[idx] = Color.TRANSPARENT
+                    }
+                } else {
+                    outPixels[idx] = Color.TRANSPARENT
+                }
+            }
+        }
+
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        out.setPixels(outPixels, 0, w, 0, 0, w, h)
+        return out
+    }
+
+    private fun dilateMaskSeparable(mask: BooleanArray, w: Int, h: Int, radius: Int): BooleanArray {
+        val horiz = BooleanArray(w * h)
+        for (y in 0 until h) {
+            val rowOff = y * w
+            var countdown = 0
+            for (x in 0 until w) {
+                if (mask[rowOff + x]) countdown = radius + 1
+                if (countdown > 0) {
+                    horiz[rowOff + x] = true
+                    countdown--
+                }
+            }
+            countdown = 0
+            for (x in w - 1 downTo 0) {
+                if (mask[rowOff + x]) countdown = radius + 1
+                if (countdown > 0) {
+                    horiz[rowOff + x] = true
+                    countdown--
+                }
+            }
+        }
+        val out = BooleanArray(w * h)
+        for (x in 0 until w) {
+            var countdown = 0
+            for (y in 0 until h) {
+                val idx = y * w + x
+                if (horiz[idx]) countdown = radius + 1
+                if (countdown > 0) {
+                    out[idx] = true
+                    countdown--
+                }
+            }
+            countdown = 0
+            for (y in h - 1 downTo 0) {
+                val idx = y * w + x
+                if (horiz[idx]) countdown = radius + 1
+                if (countdown > 0) {
+                    out[idx] = true
+                    countdown--
+                }
+            }
+        }
+        return out
+    }
+
+    /**
+     * Converts a pure chroma-green (#00FF00) background into smooth transparent alpha
+     * with green-spill suppression on anti-aliased edges for clean subject cutouts.
+     */
+    fun chromaKeyGreenToTransparent(source: Bitmap): Bitmap {
+        val w = source.width
+        val h = source.height
+        val pixels = IntArray(w * h)
+        source.getPixels(pixels, 0, w, 0, 0, w, h)
+
+        for (i in pixels.indices) {
+            val c = pixels[i]
+            val r = Color.red(c)
+            val g = Color.green(c)
+            val b = Color.blue(c)
+            val maxRb = maxOf(r, b)
+            val greenExcess = g - maxRb
+
+            if (g > 90 && greenExcess > 38) {
+                // Fully transparent background pixel
+                pixels[i] = Color.TRANSPARENT
+            } else if (g > 70 && greenExcess > 14) {
+                // Soft anti-aliased edge feather + despill
+                val t = ((greenExcess - 14f) / 24f).coerceIn(0f, 1f)
+                val alpha = ((1f - t) * 255f).toInt().coerceIn(0, 255)
+                val despilledG = minOf(g, maxRb + 6)
+                pixels[i] = Color.argb(alpha, r, despilledG, b)
+            }
+        }
+
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        out.setPixels(pixels, 0, w, 0, 0, w, h)
         return out
     }
 }

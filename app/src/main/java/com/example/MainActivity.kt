@@ -15,6 +15,8 @@ import com.example.ui.theme.PixelCraftTheme
 import com.example.ui.viewmodel.StudioViewModel
 
 class MainActivity : ComponentActivity() {
+    private var studioViewModelRef: StudioViewModel? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -26,6 +28,7 @@ class MainActivity : ComponentActivity() {
         // STEP 2: Render Compose UI
         setContent {
             val studioViewModel: StudioViewModel = viewModel()
+            studioViewModelRef = studioViewModel
             val editorMode by studioViewModel.editorMode.collectAsStateWithLifecycle()
             val darkTheme by studioViewModel.darkTheme.collectAsStateWithLifecycle()
             val savedProjects by studioViewModel.savedProjects.collectAsStateWithLifecycle()
@@ -41,5 +44,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        studioViewModelRef?.onAppBackgrounded()
     }
 }

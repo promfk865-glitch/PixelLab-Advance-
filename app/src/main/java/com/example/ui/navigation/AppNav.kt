@@ -59,6 +59,11 @@ fun PixelCraftNavHost(
                         navController.navigate(Routes.EDITOR)
                     }
                 },
+                onImportPhotoToShape = { uri ->
+                    viewModel.startProjectWithImportedPhoto(uri, openShapeStudio = true) {
+                        navController.navigate(Routes.EDITOR)
+                    }
+                },
                 onImportPlpFile = { uri ->
                     viewModel.importPlpProject(uri) {
                         navController.navigate(Routes.EDITOR)

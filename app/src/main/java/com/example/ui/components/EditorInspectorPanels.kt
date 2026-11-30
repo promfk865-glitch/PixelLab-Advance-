@@ -22,6 +22,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.TemplatePresets
+import com.example.engine.ShapeMaskMath
 import com.example.model.*
 import com.example.ui.theme.FontCatalog
 import com.example.ui.theme.StudioFont
@@ -52,7 +53,9 @@ fun EditorBottomInspector(
     onDrawGlowChange: (Boolean) -> Unit,
     onAddText: (String, com.example.data.TextStylePreset?) -> Unit,
     onOpenTextEditDialog: (TextLayer) -> Unit,
+    onSelectFont: (StudioFont) -> Unit,
     onImportCustomFont: () -> Unit,
+    onOpenFontManager: () -> Unit,
     onAddShape: (ShapeType) -> Unit,
     onAddSticker: (StickerType) -> Unit,
     onPickImageLayer: () -> Unit,
@@ -67,6 +70,8 @@ fun EditorBottomInspector(
     onToggleSnap: () -> Unit,
     onOpenDecomposerForLayer: (ImageLayer) -> Unit,
     onOpenRemoverForLayer: (ImageLayer) -> Unit,
+    onAiCutoutImageLayer: (ImageLayer) -> Unit,
+    onOpenPhotoToShape: () -> Unit,
     onApplyStarterTemplate: (String) -> Unit
 ) {
     var snapshotBeforeSlider by remember { mutableStateOf<CanvasProject?>(null) }
@@ -156,7 +161,7 @@ fun EditorBottomInspector(
                     }
                 }
 
-                // Font Picker + Custom Font Import (.ttf / .otf)
+                // Font Picker + Font Manager + Custom Font Import (.ttf / .otf)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -166,13 +171,23 @@ fun EditorBottomInspector(
                         text = "Fonts (${allFonts.size})",
                         style = MaterialTheme.typography.labelLarge
                     )
-                    TextButton(
-                        onClick = onImportCustomFont,
-                        modifier = Modifier.testTag("import_custom_font_btn")
-                    ) {
-                        Icon(Icons.Filled.FontDownload, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Import .TTF/.OTF")
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        TextButton(
+                            onClick = onOpenFontManager,
+                            modifier = Modifier.testTag("open_font_manager_btn")
+                        ) {
+                            Icon(Icons.Filled.ManageSearch, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("All / My Fonts")
+                        }
+                        TextButton(
+                            onClick = onImportCustomFont,
+                            modifier = Modifier.testTag("import_custom_font_btn")
+                        ) {
+                            Icon(Icons.Filled.FontDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("+.TTF/.OTF")
+                        }
                     }
                 }
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -180,11 +195,7 @@ fun EditorBottomInspector(
                         val selected = selectedLayer is TextLayer && selectedLayer.fontId == font.id
                         FilterChip(
                             selected = selected,
-                            onClick = {
-                                if (selectedLayer is TextLayer) {
-                                    onUpdateLayerCommitted(selectedLayer.copy(fontId = font.id))
-                                }
-                            },
+                            onClick = { onSelectFont(font) },
                             label = {
                                 Text(
                                     text = if (font.isCustom) "★ ${font.displayName}" else font.displayName,
@@ -410,6 +421,21 @@ fun EditorBottomInspector(
                         )
 
                         LabeledSlider(
+                            label = "Slant / Skew Text",
+                            value = selectedLayer.skewX,
+                            valueRange = -0.35f..0.35f,
+                            onValueChange = { sk ->
+                                if (snapshotBeforeSlider == null) snapshotBeforeSlider = project
+                                onUpdateLayerTransient(selectedLayer.copy(skewX = sk))
+                            },
+                            onValueChangeFinished = {
+                                snapshotBeforeSlider?.let(onCommitSnapshot)
+                                snapshotBeforeSlider = null
+                            },
+                            valueFormatter = { String.format("%.2f", it) }
+                        )
+
+                        LabeledSlider(
                             label = "Letter Spacing",
                             value = selectedLayer.letterSpacing,
                             valueRange = -0.05f..0.45f,
@@ -445,13 +471,23 @@ fun EditorBottomInspector(
                             .testTag("import_image_layer_btn")
                     ) {
                         Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Import Photo")
+                        Spacer(Modifier.width(4.dp))
+                        Text("Import Photo", maxLines = 1)
+                    }
+                    FilledTonalButton(
+                        onClick = onOpenPhotoToShape,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("photo_to_shape_btn")
+                    ) {
+                        Icon(Icons.Filled.Interests, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Photo → Shape", maxLines = 1)
                     }
                     FilterChip(
                         selected = isDrawingMode,
                         onClick = { onToggleDrawingMode(!isDrawingMode) },
-                        label = { Text(if (isDrawingMode) "Drawing ON" else "Draw Pen") },
+                        label = { Text(if (isDrawingMode) "Draw ON" else "Draw") },
                         leadingIcon = { Icon(Icons.Filled.Brush, contentDescription = null, modifier = Modifier.size(16.dp)) },
                         modifier = Modifier.testTag("toggle_draw_mode_chip")
                     )
@@ -497,6 +533,25 @@ fun EditorBottomInspector(
                         selectedColorArgb = selectedLayer.fillColorArgb,
                         onSelectColor = { c -> onUpdateLayerCommitted(selectedLayer.copy(fillColorArgb = c)) }
                     )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = selectedLayer.useGradient,
+                            onClick = { onUpdateLayerCommitted(selectedLayer.copy(useGradient = !selectedLayer.useGradient)) },
+                            label = { Text("Gradient") }
+                        )
+                        FilterChip(
+                            selected = selectedLayer.shadowEnabled,
+                            onClick = { onUpdateLayerCommitted(selectedLayer.copy(shadowEnabled = !selectedLayer.shadowEnabled)) },
+                            label = { Text("Drop Shadow") }
+                        )
+                    }
+                    if (selectedLayer.useGradient) {
+                        Text("Gradient End Color", style = MaterialTheme.typography.labelMedium)
+                        ColorSwatchRow(
+                            selectedColorArgb = selectedLayer.gradientEndArgb,
+                            onSelectColor = { c -> onUpdateLayerCommitted(selectedLayer.copy(gradientEndArgb = c)) }
+                        )
+                    }
                     if (mode == EditorMode.ADVANCED) {
                         LabeledSlider(
                             label = "Shape Stroke",
@@ -522,14 +577,24 @@ fun EditorBottomInspector(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Button(
+                            onClick = { onAiCutoutImageLayer(selectedLayer) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("fx_ai_cutout_btn")
+                        ) {
+                            Icon(Icons.Filled.PersonPin, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("AI Cutout BG", maxLines = 1)
+                        }
+                        FilledTonalButton(
                             onClick = { onOpenDecomposerForLayer(selectedLayer) },
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("fx_decompose_layer_btn")
                         ) {
                             Icon(Icons.Filled.AutoAwesomeMosaic, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Tap-Separate Elements")
+                            Spacer(Modifier.width(4.dp))
+                            Text("Separate", maxLines = 1)
                         }
                         FilledTonalButton(
                             onClick = { onOpenRemoverForLayer(selectedLayer) },
@@ -538,20 +603,117 @@ fun EditorBottomInspector(
                                 .testTag("fx_erase_layer_btn")
                         ) {
                             Icon(Icons.Filled.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Brush Erase")
+                            Spacer(Modifier.width(4.dp))
+                            Text("Erase", maxLines = 1)
                         }
                     }
 
-                    Text("Crop Mask", style = MaterialTheme.typography.labelLarge)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ImageCropShape.entries.forEach { shape ->
+                    FilledTonalButton(
+                        onClick = onOpenPhotoToShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("fx_shape_preview_btn")
+                    ) {
+                        Icon(Icons.Filled.Interests, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Open Shape Preview & Bold Converter")
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Cutout Rim Glow / Outline", style = MaterialTheme.typography.labelLarge)
+                        Switch(
+                            checked = selectedLayer.rimGlowEnabled,
+                            onCheckedChange = { enabled ->
+                                onUpdateLayerCommitted(selectedLayer.copy(rimGlowEnabled = enabled))
+                            }
+                        )
+                    }
+                    if (selectedLayer.rimGlowEnabled) {
+                        ColorSwatchRow(
+                            selectedColorArgb = selectedLayer.rimGlowColorArgb,
+                            onSelectColor = { c -> onUpdateLayerCommitted(selectedLayer.copy(rimGlowColorArgb = c)) }
+                        )
+                    }
+
+                    val activeMaskShape = selectedLayer.effectiveMaskShape()
+                    Text("Photo Shape Mask", style = MaterialTheme.typography.labelLarge)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item {
                             FilterChip(
-                                selected = selectedLayer.cropShape == shape,
-                                onClick = { onUpdateLayerCommitted(selectedLayer.copy(cropShape = shape)) },
+                                selected = activeMaskShape == null,
+                                onClick = {
+                                    onUpdateLayerCommitted(ShapeMaskMath.withSelectedMaskShape(selectedLayer, null))
+                                },
+                                label = { Text("Original") }
+                            )
+                        }
+                        items(ShapeType.entries) { shape ->
+                            FilterChip(
+                                selected = activeMaskShape == shape,
+                                onClick = {
+                                    onUpdateLayerCommitted(ShapeMaskMath.withSelectedMaskShape(selectedLayer, shape))
+                                },
                                 label = { Text(shape.label) }
                             )
                         }
+                    }
+
+                    LabeledSlider(
+                        label = "Size (Smaller / Larger)",
+                        value = selectedLayer.scale,
+                        valueRange = 0.25f..3.0f,
+                        onValueChange = { s ->
+                            if (snapshotBeforeSlider == null) snapshotBeforeSlider = project
+                            onUpdateLayerTransient(selectedLayer.copy(scale = s))
+                        },
+                        onValueChangeFinished = {
+                            snapshotBeforeSlider?.let(onCommitSnapshot)
+                            snapshotBeforeSlider = null
+                        },
+                        valueFormatter = { "${(it * 100f).roundToInt()}%" }
+                    )
+
+                    val isBoldActive = ShapeMaskMath.isLayerBold(selectedLayer)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Bold Border & Outline", style = MaterialTheme.typography.labelLarge)
+                        FilterChip(
+                            selected = isBoldActive,
+                            onClick = {
+                                onUpdateLayerCommitted(ShapeMaskMath.applyBoldPreset(selectedLayer, !isBoldActive))
+                            },
+                            leadingIcon = { Icon(Icons.Filled.FormatBold, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text(if (isBoldActive) "Bold ON" else "Make Bold") }
+                        )
+                    }
+                    LabeledSlider(
+                        label = "Border Thickness",
+                        value = selectedLayer.strokeWidth,
+                        valueRange = 0f..28f,
+                        onValueChange = { sw ->
+                            if (snapshotBeforeSlider == null) snapshotBeforeSlider = project
+                            onUpdateLayerTransient(selectedLayer.copy(strokeWidth = sw))
+                        },
+                        onValueChangeFinished = {
+                            snapshotBeforeSlider?.let(onCommitSnapshot)
+                            snapshotBeforeSlider = null
+                        },
+                        valueFormatter = { "${it.roundToInt()}px" }
+                    )
+                    if (selectedLayer.strokeWidth > 0.5f) {
+                        Text("Border Color", style = MaterialTheme.typography.labelMedium)
+                        ColorSwatchRow(
+                            selectedColorArgb = selectedLayer.strokeColorArgb,
+                            onSelectColor = { c -> onUpdateLayerCommitted(selectedLayer.copy(strokeColorArgb = c)) }
+                        )
                     }
 
                     Text("Image Color Changer & Tint", style = MaterialTheme.typography.labelLarge)

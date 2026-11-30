@@ -10,9 +10,13 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,16 +30,21 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -43,12 +52,16 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.TemplatePresets
+import com.example.engine.CanvasViewportMath
+import com.example.engine.ViewportTransform
 import com.example.model.*
 import com.example.ui.components.*
+import com.example.ui.viewmodel.AutoSaveStatus
 import com.example.ui.viewmodel.StudioViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
@@ -65,17 +78,24 @@ fun EditorScreen(
     val selectedLayerId by viewModel.selectedLayerId.collectAsStateWithLifecycle()
     val canUndo by viewModel.canUndo.collectAsStateWithLifecycle()
     val canRedo by viewModel.canRedo.collectAsStateWithLifecycle()
+    val undoActionLabel by viewModel.undoActionLabel.collectAsStateWithLifecycle()
+    val redoActionLabel by viewModel.redoActionLabel.collectAsStateWithLifecycle()
     val editorMode by viewModel.editorMode.collectAsStateWithLifecycle()
     val showGrid by viewModel.showGrid.collectAsStateWithLifecycle()
     val snapCenter by viewModel.snapCenter.collectAsStateWithLifecycle()
     val isDrawingMode by viewModel.isDrawingMode.collectAsStateWithLifecycle()
     val isExporting by viewModel.isExporting.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
+    val autoSaveStatus by viewModel.autoSaveStatus.collectAsStateWithLifecycle()
     val customFonts by viewModel.customFonts.collectAsStateWithLifecycle()
+    val recentFontIds by viewModel.recentFontIds.collectAsStateWithLifecycle()
+    val pendingShapeStudioLayerId by viewModel.pendingShapeStudioLayerId.collectAsStateWithLifecycle()
 
     var activeTab by remember { mutableStateOf(EditorDockTab.TEXT) }
     var showLayersSheet by remember { mutableStateOf(false) }
     var showExportSheet by remember { mutableStateOf(false) }
+    var showFontManagerSheet by remember { mutableStateOf(false) }
+    var shapeStudioLayerId by remember { mutableStateOf<String?>(null) }
     var editingTextLayer by remember { mutableStateOf<TextLayer?>(null) }
     var textEditDraft by remember { mutableStateOf("") }
     var showRenameDialog by remember { mutableStateOf(false) }
@@ -84,6 +104,7 @@ fun EditorScreen(
     var drawColorArgb by remember { mutableStateOf(0xFF00E5FFL) }
     var drawGlow by remember { mutableStateOf(true) }
     var liveStrokePoints by remember { mutableStateOf<List<DrawPoint>>(emptyList()) }
+    var viewportTransform by remember { mutableStateOf(ViewportTransform()) }
 
     val selectedLayer = remember(project.layers, selectedLayerId) {
         project.layers.firstOrNull { it.id == selectedLayerId }
@@ -97,10 +118,29 @@ fun EditorScreen(
         }
     }
 
+    LaunchedEffect(project.id, project.aspectRatio) {
+        viewportTransform = ViewportTransform()
+    }
+
+    LaunchedEffect(pendingShapeStudioLayerId, project.layers) {
+        val pendingId = pendingShapeStudioLayerId ?: return@LaunchedEffect
+        if (project.layers.any { it.id == pendingId && it is ImageLayer }) {
+            shapeStudioLayerId = pendingId
+            viewModel.consumePendingShapeStudioLayerId()
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            viewModel.flushAutoSave()
+        }
+    }
+
     BackHandler {
         if (isDrawingMode) {
             viewModel.setDrawingMode(false)
         } else {
+            viewModel.flushAutoSave()
             onNavigateBack()
         }
     }
@@ -109,13 +149,26 @@ fun EditorScreen(
         contract = ActivityResultContracts.PickVisualMedia(),
         onResult = { uri -> if (uri != null) viewModel.addImageLayerFromUri(uri) }
     )
+    val photoToShapePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+        onResult = { uri -> if (uri != null) viewModel.addImageLayerFromUri(uri, openShapeStudio = true) }
+    )
+    val replaceShapePhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+        onResult = { uri ->
+            val targetId = shapeStudioLayerId
+            if (uri != null && targetId != null) {
+                viewModel.replaceImageLayerPhotoFromUri(targetId, uri)
+            }
+        }
+    )
     val bgImagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
         onResult = { uri -> if (uri != null) viewModel.setBackgroundImageFromUri(uri) }
     )
     val fontPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-        onResult = { uri -> if (uri != null) viewModel.importCustomFont(uri) }
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+        onResult = { uris -> if (uris.isNotEmpty()) viewModel.importCustomFonts(uris) }
     )
     val plpSaveLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
@@ -127,13 +180,15 @@ fun EditorScreen(
         }
     )
 
-    // Render WYSIWYG preview bitmap whenever project changes
+    // Render WYSIWYG preview bitmap whenever project or zoom tier changes
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(project) {
+    val highResZoom = viewportTransform.zoom > 1.75f
+    LaunchedEffect(project, highResZoom) {
         val rendered = withContext(Dispatchers.Default) {
             val aspect = project.aspectRatio
-            val previewW = if (aspect.ratioW >= aspect.ratioH) 960 else (960 * (aspect.ratioW / aspect.ratioH)).roundToInt()
-            val previewH = if (aspect.ratioW >= aspect.ratioH) (960 * (aspect.ratioH / aspect.ratioW)).roundToInt() else 960
+            val maxPreviewDim = if (highResZoom) 1600 else 1080
+            val previewW = if (aspect.ratioW >= aspect.ratioH) maxPreviewDim else (maxPreviewDim * (aspect.ratioW / aspect.ratioH)).roundToInt()
+            val previewH = if (aspect.ratioW >= aspect.ratioH) (maxPreviewDim * (aspect.ratioH / aspect.ratioW)).roundToInt() else maxPreviewDim
             viewModel.renderer.renderProject(
                 project = project,
                 width = previewW.coerceAtLeast(100),
@@ -146,13 +201,22 @@ fun EditorScreen(
         if (old != null && old !== rendered && !old.isRecycled) old.recycle()
     }
 
+    val subtitleText = when (autoSaveStatus) {
+        is AutoSaveStatus.Saving -> "${project.aspectRatio.label} • Saving..."
+        is AutoSaveStatus.Saved -> "${project.aspectRatio.label} • Auto-saved"
+        AutoSaveStatus.Idle -> project.aspectRatio.label
+    }
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 navigationIcon = {
                     IconButton(
-                        onClick = onNavigateBack,
+                        onClick = {
+                            viewModel.flushAutoSave()
+                            onNavigateBack()
+                        },
                         modifier = Modifier.testTag("editor_back_btn")
                     ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -174,9 +238,11 @@ fun EditorScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = project.aspectRatio.label,
+                            text = subtitleText,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 },
@@ -186,14 +252,20 @@ fun EditorScreen(
                         enabled = canUndo,
                         modifier = Modifier.testTag("undo_btn")
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo")
+                        Icon(
+                            Icons.AutoMirrored.Filled.Undo,
+                            contentDescription = undoActionLabel?.let { "Undo $it" } ?: "Undo"
+                        )
                     }
                     IconButton(
                         onClick = { viewModel.redo() },
                         enabled = canRedo,
                         modifier = Modifier.testTag("redo_btn")
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo")
+                        Icon(
+                            Icons.AutoMirrored.Filled.Redo,
+                            contentDescription = redoActionLabel?.let { "Redo $it" } ?: "Redo"
+                        )
                     }
                     ModeSwitchPill(
                         mode = editorMode,
@@ -262,8 +334,14 @@ fun EditorScreen(
                             editingTextLayer = tl
                             textEditDraft = tl.text
                         },
+                        onSelectFont = { font ->
+                            viewModel.applyFontToSelectionOrAddText(font.id)
+                        },
                         onImportCustomFont = {
                             fontPicker.launch(arrayOf("*/*"))
+                        },
+                        onOpenFontManager = {
+                            showFontManagerSheet = true
                         },
                         onAddShape = { st -> viewModel.addShapeLayer(st) },
                         onAddSticker = { stk -> viewModel.addStickerLayer(stk) },
@@ -313,6 +391,16 @@ fun EditorScreen(
                         onToggleSnap = { viewModel.toggleSnapCenter() },
                         onOpenDecomposerForLayer = onOpenDecomposerForLayer,
                         onOpenRemoverForLayer = onOpenRemoverForLayer,
+                        onAiCutoutImageLayer = { layer -> viewModel.aiIsolateSelectedImageBackground(layer.id) },
+                        onOpenPhotoToShape = {
+                            if (selectedLayer is ImageLayer) {
+                                shapeStudioLayerId = selectedLayer.id
+                            } else {
+                                photoToShapePicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            }
+                        },
                         onApplyStarterTemplate = { key -> viewModel.startNewProject(key) }
                     )
 
@@ -390,6 +478,19 @@ fun EditorScreen(
                         }
                         if (selectedLayer is ImageLayer) {
                             IconButton(
+                                onClick = { shapeStudioLayerId = selectedLayer.id },
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .testTag("fab_photo_shape_btn")
+                            ) {
+                                Icon(
+                                    Icons.Filled.Interests,
+                                    contentDescription = "Photo to Shape",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            IconButton(
                                 onClick = { onOpenDecomposerForLayer(selectedLayer) },
                                 modifier = Modifier.size(34.dp)
                             ) {
@@ -453,131 +554,327 @@ fun EditorScreen(
                 }
             }
 
-            // Interactive Canvas Stage
+            // Interactive Canvas Stage with Pinch-to-Zoom & Two-Finger Panning Viewport
+            val density = LocalDensity.current
+            val handleHitRadiusPx = with(density) { 32.dp.toPx() }
+            val doubleTapRadiusPx = with(density) { 48.dp.toPx() }
+
+            var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+            var stageSize by remember { mutableStateOf(IntSize.Zero) }
+            val latestProject by rememberUpdatedState(project)
+            val latestSelectedId by rememberUpdatedState(selectedLayerId)
+            val latestViewport by rememberUpdatedState(viewportTransform)
+            val latestDrawingMode by rememberUpdatedState(isDrawingMode)
+            val latestSnapCenter by rememberUpdatedState(snapCenter)
+            val latestDrawColor by rememberUpdatedState(drawColorArgb)
+            val latestDrawGlow by rememberUpdatedState(drawGlow)
+
+            var gestureSnapshot by remember { mutableStateOf<CanvasProject?>(null) }
+            var activeSnapX by remember { mutableStateOf(false) }
+            var activeSnapY by remember { mutableStateOf(false) }
+            var lastTapTime by remember { mutableStateOf(0L) }
+            var lastTapPos by remember { mutableStateOf(Offset.Zero) }
+
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(14.dp),
+                    .padding(12.dp)
+                    .clipToBounds()
+                    .onSizeChanged { viewportSize = it }
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            val firstDown = awaitFirstDown(requireUnconsumed = false)
+                            val downPos = firstDown.position
+                            val downTime = System.currentTimeMillis()
+                            var isMultiTouch = false
+                            var hasMovedPastSlop = false
+                            var isDraggingHandle = false
+                            var isDraggingLayer = false
+                            var isDrawing = false
+                            var handleStartDist = 1f
+                            var handleStartScale = 1f
+                            var handleStartAngle = 0f
+                            var handleStartRot = 0f
+
+                            if (latestDrawingMode && stageSize.width > 0 && stageSize.height > 0) {
+                                val startNorm = CanvasViewportMath.viewportToNormalizedCanvas(
+                                    pointerX = downPos.x,
+                                    pointerY = downPos.y,
+                                    transform = latestViewport,
+                                    viewportWidth = viewportSize.width.toFloat(),
+                                    viewportHeight = viewportSize.height.toFloat(),
+                                    stageWidth = stageSize.width.toFloat(),
+                                    stageHeight = stageSize.height.toFloat()
+                                )
+                                isDrawing = true
+                                liveStrokePoints = listOf(
+                                    DrawPoint(startNorm.x.coerceIn(0f, 1f), startNorm.y.coerceIn(0f, 1f))
+                                )
+                            }
+
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val pressed = event.changes.filter { it.pressed }
+                                if (pressed.isEmpty()) break
+
+                                val vw = viewportSize.width.toFloat()
+                                val vh = viewportSize.height.toFloat()
+                                val sw = stageSize.width.toFloat()
+                                val sh = stageSize.height.toFloat()
+
+                                if (pressed.size >= 2) {
+                                    if (!isMultiTouch) {
+                                        isMultiTouch = true
+                                        if (isDrawing) {
+                                            isDrawing = false
+                                            liveStrokePoints = emptyList()
+                                        }
+                                        if (isDraggingLayer || isDraggingHandle) {
+                                            gestureSnapshot?.let { viewModel.commitHistorySnapshot(it) }
+                                            gestureSnapshot = null
+                                            isDraggingLayer = false
+                                            isDraggingHandle = false
+                                            activeSnapX = false
+                                            activeSnapY = false
+                                        }
+                                    }
+                                    val zoomChange = event.calculateZoom()
+                                    val panChange = event.calculatePan()
+                                    val centroid = event.calculateCentroid(useCurrent = false)
+                                    if (centroid != Offset.Unspecified && (zoomChange != 1f || panChange != Offset.Zero)) {
+                                        viewportTransform = CanvasViewportMath.applyPinchAndPan(
+                                            current = latestViewport,
+                                            zoomFactor = zoomChange,
+                                            panDeltaX = panChange.x,
+                                            panDeltaY = panChange.y,
+                                            centroidX = centroid.x,
+                                            centroidY = centroid.y,
+                                            viewportWidth = vw,
+                                            viewportHeight = vh,
+                                            stageWidth = sw,
+                                            stageHeight = sh
+                                        )
+                                    }
+                                    event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                } else if (!isMultiTouch) {
+                                    val change = pressed.first()
+                                    if (sw <= 0f || sh <= 0f || vw <= 0f || vh <= 0f) continue
+
+                                    if (latestDrawingMode) {
+                                        if (change.positionChanged()) {
+                                            val pt = CanvasViewportMath.viewportToNormalizedCanvas(
+                                                pointerX = change.position.x,
+                                                pointerY = change.position.y,
+                                                transform = latestViewport,
+                                                viewportWidth = vw,
+                                                viewportHeight = vh,
+                                                stageWidth = sw,
+                                                stageHeight = sh
+                                            )
+                                            liveStrokePoints = liveStrokePoints + DrawPoint(
+                                                pt.x.coerceIn(0f, 1f),
+                                                pt.y.coerceIn(0f, 1f)
+                                            )
+                                            change.consume()
+                                        }
+                                    } else {
+                                        val moveDist = (change.position - downPos).getDistance()
+                                        if (!hasMovedPastSlop && moveDist > viewConfiguration.touchSlop) {
+                                            hasMovedPastSlop = true
+                                            val currentSel = latestProject.layers.firstOrNull { it.id == latestSelectedId }
+                                            if (currentSel != null && currentSel.isVisible && !currentSel.isLocked) {
+                                                val boxW = (sw * 0.34f * currentSel.scale).coerceIn(64f, sw * 0.9f)
+                                                val boxH = (sh * 0.24f * currentSel.scale).coerceIn(48f, sh * 0.9f)
+                                                val handleVp = CanvasViewportMath.normalizedCanvasToViewport(
+                                                    normX = currentSel.xNorm + (boxW / 2f) / sw,
+                                                    normY = currentSel.yNorm + (boxH / 2f) / sh,
+                                                    transform = latestViewport,
+                                                    viewportWidth = vw,
+                                                    viewportHeight = vh,
+                                                    stageWidth = sw,
+                                                    stageHeight = sh
+                                                )
+                                                val distToHandle = hypot(
+                                                    (downPos.x - handleVp.x).toDouble(),
+                                                    (downPos.y - handleVp.y).toDouble()
+                                                ).toFloat()
+                                                if (distToHandle <= handleHitRadiusPx) {
+                                                    isDraggingHandle = true
+                                                    gestureSnapshot = latestProject
+                                                    val centerVp = CanvasViewportMath.normalizedCanvasToViewport(
+                                                        normX = currentSel.xNorm,
+                                                        normY = currentSel.yNorm,
+                                                        transform = latestViewport,
+                                                        viewportWidth = vw,
+                                                        viewportHeight = vh,
+                                                        stageWidth = sw,
+                                                        stageHeight = sh
+                                                    )
+                                                    handleStartDist = hypot(
+                                                        (downPos.x - centerVp.x).toDouble(),
+                                                        (downPos.y - centerVp.y).toDouble()
+                                                    ).toFloat().coerceAtLeast(12f)
+                                                    handleStartScale = currentSel.scale
+                                                    handleStartAngle = atan2(downPos.y - centerVp.y, downPos.x - centerVp.x)
+                                                    handleStartRot = currentSel.rotationDeg
+                                                }
+                                            }
+                                            if (!isDraggingHandle) {
+                                                val downNorm = CanvasViewportMath.viewportToNormalizedCanvas(
+                                                    pointerX = downPos.x,
+                                                    pointerY = downPos.y,
+                                                    transform = latestViewport,
+                                                    viewportWidth = vw,
+                                                    viewportHeight = vh,
+                                                    stageWidth = sw,
+                                                    stageHeight = sh
+                                                )
+                                                val hitUnderFinger = latestProject.layers.lastOrNull { layer ->
+                                                    layer.isVisible && hypot(
+                                                        (downNorm.x - layer.xNorm).toDouble(),
+                                                        (downNorm.y - layer.yNorm).toDouble()
+                                                    ) < 0.22
+                                                }
+                                                val targetLayer = currentSel ?: hitUnderFinger?.also {
+                                                    viewModel.selectLayer(it.id)
+                                                }
+                                                if (targetLayer != null && !targetLayer.isLocked) {
+                                                    isDraggingLayer = true
+                                                    gestureSnapshot = latestProject
+                                                }
+                                            }
+                                        }
+
+                                        if (isDraggingHandle && change.positionChanged()) {
+                                            val id = latestSelectedId
+                                            val target = latestProject.layers.firstOrNull { it.id == id }
+                                            if (target != null && !target.isLocked) {
+                                                val centerVp = CanvasViewportMath.normalizedCanvasToViewport(
+                                                    normX = target.xNorm,
+                                                    normY = target.yNorm,
+                                                    transform = latestViewport,
+                                                    viewportWidth = vw,
+                                                    viewportHeight = vh,
+                                                    stageWidth = sw,
+                                                    stageHeight = sh
+                                                )
+                                                val currDist = hypot(
+                                                    (change.position.x - centerVp.x).toDouble(),
+                                                    (change.position.y - centerVp.y).toDouble()
+                                                ).toFloat().coerceAtLeast(12f)
+                                                val newScale = (handleStartScale * (currDist / handleStartDist)).coerceIn(0.2f, 5.0f)
+                                                val currAngle = atan2(change.position.y - centerVp.y, change.position.x - centerVp.x)
+                                                val deltaDeg = Math.toDegrees((currAngle - handleStartAngle).toDouble()).toFloat()
+                                                viewModel.updateLayerTransformTransient(
+                                                    layerId = target.id,
+                                                    scale = newScale,
+                                                    rotationDeg = handleStartRot + deltaDeg
+                                                )
+                                            }
+                                            change.consume()
+                                        } else if (isDraggingLayer && change.positionChanged()) {
+                                            val delta = change.positionChange()
+                                            val id = latestSelectedId
+                                            val target = latestProject.layers.firstOrNull { it.id == id }
+                                            if (target != null && !target.isLocked) {
+                                                val zoom = latestViewport.zoom.coerceAtLeast(1f)
+                                                var nx = (target.xNorm + delta.x / (sw * zoom)).coerceIn(0.04f, 0.96f)
+                                                var ny = (target.yNorm + delta.y / (sh * zoom)).coerceIn(0.04f, 0.96f)
+                                                if (latestSnapCenter && abs(nx - 0.5f) < 0.018f) {
+                                                    nx = 0.5f
+                                                    activeSnapX = true
+                                                } else {
+                                                    activeSnapX = false
+                                                }
+                                                if (latestSnapCenter && abs(ny - 0.5f) < 0.018f) {
+                                                    ny = 0.5f
+                                                    activeSnapY = true
+                                                } else {
+                                                    activeSnapY = false
+                                                }
+                                                viewModel.updateLayerTransformTransient(
+                                                    layerId = target.id,
+                                                    xNorm = nx,
+                                                    yNorm = ny
+                                                )
+                                            }
+                                            change.consume()
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Pointer up cleanup
+                            if (isDrawing) {
+                                if (liveStrokePoints.size >= 2) {
+                                    viewModel.addDrawingStroke(
+                                        DrawStroke(
+                                            points = liveStrokePoints,
+                                            colorArgb = latestDrawColor,
+                                            widthNorm = 0.014f,
+                                            isGlow = latestDrawGlow
+                                        )
+                                    )
+                                }
+                                liveStrokePoints = emptyList()
+                            } else if (isDraggingLayer || isDraggingHandle) {
+                                gestureSnapshot?.let { viewModel.commitHistorySnapshot(it) }
+                                gestureSnapshot = null
+                                activeSnapX = false
+                                activeSnapY = false
+                            } else if (!isMultiTouch && !hasMovedPastSlop &&
+                                stageSize.width > 0 && stageSize.height > 0 &&
+                                viewportSize.width > 0 && viewportSize.height > 0
+                            ) {
+                                val tapNorm = CanvasViewportMath.viewportToNormalizedCanvas(
+                                    pointerX = downPos.x,
+                                    pointerY = downPos.y,
+                                    transform = latestViewport,
+                                    viewportWidth = viewportSize.width.toFloat(),
+                                    viewportHeight = viewportSize.height.toFloat(),
+                                    stageWidth = stageSize.width.toFloat(),
+                                    stageHeight = stageSize.height.toFloat()
+                                )
+                                val hit = latestProject.layers.lastOrNull { layer ->
+                                    layer.isVisible && hypot((tapNorm.x - layer.xNorm).toDouble(), (tapNorm.y - layer.yNorm).toDouble()) < 0.22
+                                }
+                                val isDoubleTap = (downTime - lastTapTime) < 320L &&
+                                    (downPos - lastTapPos).getDistance() < doubleTapRadiusPx
+                                lastTapTime = downTime
+                                lastTapPos = downPos
+
+                                if (isDoubleTap && hit is TextLayer) {
+                                    viewModel.selectLayer(hit.id)
+                                    editingTextLayer = hit
+                                    textEditDraft = hit.text
+                                } else if (isDoubleTap && hit == null && latestViewport.zoom > 1.02f) {
+                                    viewportTransform = ViewportTransform()
+                                } else {
+                                    viewModel.selectLayer(hit?.id)
+                                }
+                            }
+                        }
+                    },
                 contentAlignment = Alignment.Center
             ) {
-                var stageSize by remember { mutableStateOf(IntSize.Zero) }
-                val latestProject by rememberUpdatedState(project)
-                val latestSelectedId by rememberUpdatedState(selectedLayerId)
-                var gestureSnapshot by remember { mutableStateOf<CanvasProject?>(null) }
-                var activeSnapX by remember { mutableStateOf(false) }
-                var activeSnapY by remember { mutableStateOf(false) }
-
                 Box(
                     modifier = Modifier
                         .aspectRatio(project.aspectRatio.ratioW / project.aspectRatio.ratioH)
                         .fillMaxSize()
-                        .clip(RoundedCornerShape(12.dp))
-                        .border(1.5.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
                         .onSizeChanged { stageSize = it }
-                        .pointerInput(isDrawingMode, drawColorArgb, drawGlow) {
-                            if (isDrawingMode) {
-                                detectDragGestures(
-                                    onDragStart = { offset ->
-                                        if (stageSize.width > 0 && stageSize.height > 0) {
-                                            liveStrokePoints = listOf(
-                                                DrawPoint(
-                                                    (offset.x / stageSize.width).coerceIn(0f, 1f),
-                                                    (offset.y / stageSize.height).coerceIn(0f, 1f)
-                                                )
-                                            )
-                                        }
-                                    },
-                                    onDrag = { change, _ ->
-                                        change.consume()
-                                        if (stageSize.width > 0 && stageSize.height > 0) {
-                                            val pt = DrawPoint(
-                                                (change.position.x / stageSize.width).coerceIn(0f, 1f),
-                                                (change.position.y / stageSize.height).coerceIn(0f, 1f)
-                                            )
-                                            liveStrokePoints = liveStrokePoints + pt
-                                        }
-                                    },
-                                    onDragEnd = {
-                                        if (liveStrokePoints.size >= 2) {
-                                            viewModel.addDrawingStroke(
-                                                DrawStroke(
-                                                    points = liveStrokePoints,
-                                                    colorArgb = drawColorArgb,
-                                                    widthNorm = 0.014f,
-                                                    isGlow = drawGlow
-                                                )
-                                            )
-                                        }
-                                        liveStrokePoints = emptyList()
-                                    }
-                                )
-                            }
+                        .graphicsLayer {
+                            scaleX = viewportTransform.zoom
+                            scaleY = viewportTransform.zoom
+                            translationX = viewportTransform.panX
+                            translationY = viewportTransform.panY
                         }
-                        .pointerInput(isDrawingMode, snapCenter) {
-                            if (!isDrawingMode) {
-                                detectTapGestures(
-                                    onTap = { pos ->
-                                        if (stageSize.width == 0 || stageSize.height == 0) return@detectTapGestures
-                                        val nx = pos.x / stageSize.width
-                                        val ny = pos.y / stageSize.height
-                                        // Hit test from top layer to bottom
-                                        val hit = latestProject.layers.lastOrNull { layer ->
-                                            layer.isVisible && hypot((nx - layer.xNorm).toDouble(), (ny - layer.yNorm).toDouble()) < 0.22
-                                        }
-                                        viewModel.selectLayer(hit?.id)
-                                    },
-                                    onDoubleTap = { pos ->
-                                        if (stageSize.width == 0 || stageSize.height == 0) return@detectTapGestures
-                                        val nx = pos.x / stageSize.width
-                                        val ny = pos.y / stageSize.height
-                                        val hit = latestProject.layers.lastOrNull { layer ->
-                                            layer.isVisible && hypot((nx - layer.xNorm).toDouble(), (ny - layer.yNorm).toDouble()) < 0.24
-                                        }
-                                        if (hit is TextLayer) {
-                                            viewModel.selectLayer(hit.id)
-                                            editingTextLayer = hit
-                                            textEditDraft = hit.text
-                                        }
-                                    }
-                                )
-                            }
-                        }
-                        .pointerInput(isDrawingMode, snapCenter) {
-                            if (!isDrawingMode) {
-                                detectTransformGestures(
-                                    onGesture = { _, pan, zoom, rotation ->
-                                        val id = latestSelectedId ?: return@detectTransformGestures
-                                        val target = latestProject.layers.firstOrNull { it.id == id } ?: return@detectTransformGestures
-                                        if (target.isLocked || stageSize.width == 0 || stageSize.height == 0) return@detectTransformGestures
-                                        if (gestureSnapshot == null) gestureSnapshot = latestProject
-
-                                        var nx = (target.xNorm + pan.x / stageSize.width).coerceIn(0.04f, 0.96f)
-                                        var ny = (target.yNorm + pan.y / stageSize.height).coerceIn(0.04f, 0.96f)
-                                        if (snapCenter && abs(nx - 0.5f) < 0.018f) {
-                                            nx = 0.5f
-                                            activeSnapX = true
-                                        } else {
-                                            activeSnapX = false
-                                        }
-                                        if (snapCenter && abs(ny - 0.5f) < 0.018f) {
-                                            ny = 0.5f
-                                            activeSnapY = true
-                                        } else {
-                                            activeSnapY = false
-                                        }
-
-                                        viewModel.updateLayerTransformTransient(
-                                            layerId = id,
-                                            xNorm = nx,
-                                            yNorm = ny,
-                                            scale = target.scale * zoom,
-                                            rotationDeg = target.rotationDeg + rotation
-                                        )
-                                    }
-                                )
-                            }
-                        }
+                        .clip(RoundedCornerShape(12.dp))
+                        .border(
+                            width = (1.5f / viewportTransform.zoom).dp,
+                            color = MaterialTheme.colorScheme.outline,
+                            shape = RoundedCornerShape(12.dp)
+                        )
                 ) {
                     previewBitmap?.let { bmp ->
                         Image(
@@ -591,19 +888,20 @@ fun EditorScreen(
                     // Grid, Snap Lines, Selection Bounding Box, & Live Drawing Overlay
                     val primaryColor = MaterialTheme.colorScheme.primary
                     val secondaryColor = MaterialTheme.colorScheme.secondary
+                    val zoomScale = viewportTransform.zoom.coerceAtLeast(1f)
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         if (showGrid) {
                             val gridColor = Color.White.copy(alpha = 0.22f)
                             for (i in 1..2) {
-                                drawLine(gridColor, Offset(size.width * i / 3f, 0f), Offset(size.width * i / 3f, size.height), 1.5f)
-                                drawLine(gridColor, Offset(0f, size.height * i / 3f), Offset(size.width, size.height * i / 3f), 1.5f)
+                                drawLine(gridColor, Offset(size.width * i / 3f, 0f), Offset(size.width * i / 3f, size.height), 1.5f / zoomScale)
+                                drawLine(gridColor, Offset(0f, size.height * i / 3f), Offset(size.width, size.height * i / 3f), 1.5f / zoomScale)
                             }
                         }
                         if (activeSnapX) {
-                            drawLine(secondaryColor, Offset(size.width / 2f, 0f), Offset(size.width / 2f, size.height), 2.5f)
+                            drawLine(secondaryColor, Offset(size.width / 2f, 0f), Offset(size.width / 2f, size.height), 2.5f / zoomScale)
                         }
                         if (activeSnapY) {
-                            drawLine(secondaryColor, Offset(0f, size.height / 2f), Offset(size.width, size.height / 2f), 2.5f)
+                            drawLine(secondaryColor, Offset(0f, size.height / 2f), Offset(size.width, size.height / 2f), 2.5f / zoomScale)
                         }
 
                         // Selection outline indicator around active layer
@@ -617,10 +915,10 @@ fun EditorScreen(
                                     color = primaryColor.copy(alpha = 0.85f),
                                     topLeft = Offset(cx - boxW / 2f, cy - boxH / 2f),
                                     size = Size(boxW, boxH),
-                                    style = Stroke(width = 3f)
+                                    style = Stroke(width = 3f / zoomScale)
                                 )
-                                drawCircle(primaryColor, radius = 9f, center = Offset(cx + boxW / 2f, cy + boxH / 2f))
-                                drawCircle(Color.White, radius = 5f, center = Offset(cx + boxW / 2f, cy + boxH / 2f))
+                                drawCircle(primaryColor, radius = 9f / zoomScale, center = Offset(cx + boxW / 2f, cy + boxH / 2f))
+                                drawCircle(Color.White, radius = 5f / zoomScale, center = Offset(cx + boxW / 2f, cy + boxH / 2f))
                             }
                         }
 
@@ -635,19 +933,86 @@ fun EditorScreen(
                             drawPath(
                                 path = path,
                                 color = Color(drawColorArgb),
-                                style = Stroke(width = 12f)
+                                style = Stroke(width = 12f / zoomScale)
                             )
                         }
                     }
+                }
 
-                    // Commit gesture snapshot when pointer lifts
-                    LaunchedEffect(selectedLayer?.xNorm, selectedLayer?.yNorm, selectedLayer?.scale, selectedLayer?.rotationDeg) {
-                        if (gestureSnapshot != null) {
-                            kotlinx.coroutines.delay(350)
-                            gestureSnapshot?.let { viewModel.commitHistorySnapshot(it) }
-                            gestureSnapshot = null
-                            activeSnapX = false
-                            activeSnapY = false
+                // Canvas Zoom HUD (Pinch / Two-Finger Pan Controls & Reset)
+                val isZoomedOrPanned = viewportTransform.zoom > 1.02f ||
+                    abs(viewportTransform.panX) > 1f ||
+                    abs(viewportTransform.panY) > 1f
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                    tonalElevation = 4.dp,
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp,
+                        MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                    ),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(6.dp)
+                        .testTag("canvas_zoom_hud")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    ) {
+                        IconButton(
+                            onClick = {
+                                viewportTransform = CanvasViewportMath.clampPan(
+                                    zoom = viewportTransform.zoom - 0.4f,
+                                    panX = viewportTransform.panX,
+                                    panY = viewportTransform.panY,
+                                    stageWidth = stageSize.width.toFloat(),
+                                    stageHeight = stageSize.height.toFloat()
+                                )
+                            },
+                            enabled = viewportTransform.zoom > CanvasViewportMath.MIN_ZOOM + 0.01f,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("canvas_zoom_out_btn")
+                        ) {
+                            Icon(Icons.Filled.ZoomOut, contentDescription = "Zoom Out Canvas", modifier = Modifier.size(18.dp))
+                        }
+                        Text(
+                            text = "${(viewportTransform.zoom * 100f).roundToInt()}%",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clickable(enabled = isZoomedOrPanned) {
+                                    viewportTransform = ViewportTransform()
+                                }
+                                .padding(horizontal = 4.dp)
+                        )
+                        IconButton(
+                            onClick = {
+                                viewportTransform = CanvasViewportMath.clampPan(
+                                    zoom = viewportTransform.zoom + 0.4f,
+                                    panX = viewportTransform.panX,
+                                    panY = viewportTransform.panY,
+                                    stageWidth = stageSize.width.toFloat(),
+                                    stageHeight = stageSize.height.toFloat()
+                                )
+                            },
+                            enabled = viewportTransform.zoom < CanvasViewportMath.MAX_ZOOM - 0.01f,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("canvas_zoom_in_btn")
+                        ) {
+                            Icon(Icons.Filled.ZoomIn, contentDescription = "Zoom In Canvas", modifier = Modifier.size(18.dp))
+                        }
+                        if (isZoomedOrPanned) {
+                            IconButton(
+                                onClick = { viewportTransform = ViewportTransform() },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("canvas_zoom_reset_btn")
+                            ) {
+                                Icon(Icons.Filled.CenterFocusStrong, contentDescription = "Reset Canvas Zoom", modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
                 }
@@ -724,6 +1089,54 @@ fun EditorScreen(
                     context.startActivity(Intent.createChooser(intent, "Share .PLP Project"))
                 }
                 showExportSheet = false
+            }
+        )
+    }
+
+    if (showFontManagerSheet) {
+        val currentTextLayer = selectedLayer as? TextLayer
+        FontManagerSheet(
+            customFonts = customFonts,
+            recentFontIds = recentFontIds,
+            selectedFontId = currentTextLayer?.fontId,
+            sampleText = currentTextLayer?.text ?: "PixelCraft • বাংলা স্টুডিও",
+            onDismiss = { showFontManagerSheet = false },
+            onSelectFont = { font ->
+                viewModel.applyFontToSelectionOrAddText(font.id)
+                showFontManagerSheet = false
+            },
+            onImportFontsClick = {
+                fontPicker.launch(arrayOf("*/*"))
+            },
+            onRenameCustomFont = { font, newName ->
+                viewModel.renameCustomFont(font.id, newName)
+            },
+            onDeleteCustomFont = { font ->
+                viewModel.deleteCustomFont(font.id)
+            }
+        )
+    }
+
+    val shapeStudioTarget = remember(shapeStudioLayerId, project.layers) {
+        project.layers.firstOrNull { it.id == shapeStudioLayerId } as? ImageLayer
+    }
+    shapeStudioTarget?.let { targetImgLayer ->
+        PhotoToShapeSheet(
+            initialLayer = targetImgLayer,
+            renderer = viewModel.renderer,
+            onDismiss = { shapeStudioLayerId = null },
+            onUploadAnotherPhoto = {
+                replaceShapePhotoPicker.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onApply = { updatedLayer ->
+                viewModel.updateLayer(
+                    layerId = updatedLayer.id,
+                    recordUndo = true,
+                    label = "Photo to Shape"
+                ) { updatedLayer }
+                shapeStudioLayerId = null
             }
         )
     }

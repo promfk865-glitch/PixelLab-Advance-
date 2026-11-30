@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -95,10 +96,23 @@ fun DecomposerScreen(
                 actions = {
                     IconButton(
                         onClick = { viewModel.undoDecomposerEdit() },
-                        enabled = state.undoBitmaps.isNotEmpty(),
+                        enabled = state.canUndo,
                         modifier = Modifier.testTag("decomposer_undo_btn")
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo")
+                        Icon(
+                            Icons.AutoMirrored.Filled.Undo,
+                            contentDescription = state.undoLabel?.let { "Undo $it" } ?: "Undo"
+                        )
+                    }
+                    IconButton(
+                        onClick = { viewModel.redoDecomposerEdit() },
+                        enabled = state.canRedo,
+                        modifier = Modifier.testTag("decomposer_redo_btn")
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Redo,
+                            contentDescription = state.redoLabel?.let { "Redo $it" } ?: "Redo"
+                        )
                     }
                     IconButton(
                         onClick = {

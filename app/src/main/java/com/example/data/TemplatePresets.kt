@@ -215,6 +215,54 @@ object TemplatePresets {
             category = TemplateCategory.MOTIVATION,
             badgeText = "MOTIVATION",
             accentColorArgb = 0xFF64FFDA
+        ),
+        DemoTemplateMeta(
+            id = "bangla_biz_viral",
+            title = "বাংলা বিজনেস ভাইরাল",
+            subtitle = "Slanted Red/Yellow Bangla Banner",
+            category = TemplateCategory.BUSINESS,
+            badgeText = "BANGLA • VIRAL",
+            accentColorArgb = 0xFFFFEA00
+        ),
+        DemoTemplateMeta(
+            id = "ctr_giant_text",
+            title = "হাই-CTR জায়ান্ট টেক্সট",
+            subtitle = "Huge BG Text + Sunburst + Highlight Bars",
+            category = TemplateCategory.TECH,
+            badgeText = "10X CTR • PRO",
+            accentColorArgb = 0xFF00E676
+        ),
+        DemoTemplateMeta(
+            id = "viral_12_style",
+            title = "ভাইরাল স্টুডিও স্পটলাইট",
+            subtitle = "Moody Spotlight + 5X Views Badge",
+            category = TemplateCategory.ENTERTAINMENT,
+            badgeText = "VIRAL • 5X",
+            accentColorArgb = 0xFFFF6D00
+        ),
+        DemoTemplateMeta(
+            id = "shorts_retro_poster",
+            title = "শর্টস ও রিলস পোস্টার",
+            subtitle = "9:16 Retro Neon Vertical Poster",
+            category = TemplateCategory.MOTIVATION,
+            badgeText = "9:16 • SHORTS",
+            accentColorArgb = 0xFF64FFDA
+        ),
+        DemoTemplateMeta(
+            id = "vector_logo_flame",
+            title = "অ্যাবস্ট্রাক্ট ফ্লেম লোগো",
+            subtitle = "Layered Gradient Flame Vector Logo",
+            category = TemplateCategory.LOGO,
+            badgeText = "LOGO • VECTOR",
+            accentColorArgb = 0xFFFFB300
+        ),
+        DemoTemplateMeta(
+            id = "minimal_monogram_logo",
+            title = "মিনিমাল মনোগ্রাম লোগো",
+            subtitle = "Clean Geometric Brand Mark 1:1",
+            category = TemplateCategory.LOGO,
+            badgeText = "LOGO • MINIMAL",
+            accentColorArgb = 0xFF1E2233
         )
     )
 
@@ -741,6 +789,423 @@ object TemplatePresets {
                         yNorm = 0.72f,
                         colorArgb = 0xFFE2E8F0,
                         strokeWidth = 0f
+                    )
+                )
+            )
+
+            "bangla_biz_viral" -> CanvasProject(
+                id = UUID.randomUUID().toString(),
+                title = "বাংলা বিজনেস থাম্বনেইল",
+                aspectRatio = AspectRatioPreset.YOUTUBE_THUMB,
+                background = CanvasBackground.Gradient(0xFF190306, 0xFF5A060B, 145f),
+                layers = listOf(
+                    ShapeLayer(
+                        name = "Sunburst Glow",
+                        shapeType = ShapeType.SUNBURST,
+                        xNorm = 0.68f,
+                        yNorm = 0.48f,
+                        widthNorm = 0.95f,
+                        heightNorm = 0.95f,
+                        fillColorArgb = 0x55FFEA00,
+                        useGradient = true,
+                        gradientEndArgb = 0x11FF4500
+                    ),
+                    ShapeLayer(
+                        name = "Subject Spotlight",
+                        shapeType = ShapeType.CIRCLE,
+                        xNorm = 0.24f,
+                        yNorm = 0.56f,
+                        widthNorm = 0.48f,
+                        heightNorm = 0.48f,
+                        fillColorArgb = 0x33FFFFFF,
+                        useGradient = false,
+                        strokeColorArgb = 0xAAFFEA00,
+                        strokeWidth = 3f
+                    ),
+                    TextLayer(
+                        name = "Slant Red Banner",
+                        text = "অল্প পুঁজিতে",
+                        fontId = "noto_bengali",
+                        fontSizeSp = 40f,
+                        xNorm = 0.64f,
+                        yNorm = 0.34f,
+                        colorArgb = 0xFFFFFFFF,
+                        strokeWidth = 0f,
+                        bgEnabled = true,
+                        bgColorArgb = 0xFFE60023,
+                        bgPadding = 18f,
+                        bgCornerRadius = 10f,
+                        skewX = -0.16f,
+                        rotationDeg = -3f,
+                        shadowEnabled = true
+                    ),
+                    TextLayer(
+                        name = "Bold Yellow Headline",
+                        text = "ব্যবসার দারুণ আইডিয়া!",
+                        fontId = "hind_siliguri",
+                        fontSizeSp = 38f,
+                        xNorm = 0.62f,
+                        yNorm = 0.56f,
+                        colorArgb = 0xFFFFEA00,
+                        strokeColorArgb = 0xFF000000,
+                        strokeWidth = 9f,
+                        depth3d = 5,
+                        depth3dColorArgb = 0xFF3A0000,
+                        skewX = -0.12f,
+                        rotationDeg = -2f
+                    ),
+                    TextLayer(
+                        name = "Bottom Hook",
+                        text = "জীবন বদলে দেওয়ার মতো • বিস্তারিত দেখুন",
+                        fontId = "hind_siliguri",
+                        fontSizeSp = 21f,
+                        xNorm = 0.62f,
+                        yNorm = 0.78f,
+                        colorArgb = 0xFF0B0D14,
+                        bgEnabled = true,
+                        bgColorArgb = 0xFFFFEA00,
+                        strokeWidth = 0f,
+                        skewX = -0.10f
+                    )
+                )
+            )
+
+            "ctr_giant_text" -> CanvasProject(
+                id = UUID.randomUUID().toString(),
+                title = "High-CTR Giant Text",
+                aspectRatio = AspectRatioPreset.YOUTUBE_THUMB,
+                background = CanvasBackground.Gradient(0xFF141800, 0xFF090B0E, 135f),
+                layers = listOf(
+                    ShapeLayer(
+                        name = "Comic Rays",
+                        shapeType = ShapeType.SUNBURST,
+                        xNorm = 0.5f,
+                        yNorm = 0.5f,
+                        widthNorm = 1.6f,
+                        heightNorm = 1.6f,
+                        fillColorArgb = 0x33C6FF00,
+                        useGradient = true,
+                        gradientEndArgb = 0x05000000
+                    ),
+                    TextLayer(
+                        name = "Giant BG Text",
+                        text = "SECRETS",
+                        fontId = "anton",
+                        fontSizeSp = 92f,
+                        xNorm = 0.5f,
+                        yNorm = 0.36f,
+                        useGradient = true,
+                        gradientStartArgb = 0xFFEEFF41,
+                        gradientEndArgb = 0xFF76FF03,
+                        strokeColorArgb = 0xFF000000,
+                        strokeWidth = 10f,
+                        depth3d = 6,
+                        depth3dColorArgb = 0xFF1B3000
+                    ),
+                    ShapeLayer(
+                        name = "Slanted Accent Bar",
+                        shapeType = ShapeType.RIBBON_BAR,
+                        xNorm = 0.5f,
+                        yNorm = 0.70f,
+                        widthNorm = 1.15f,
+                        heightNorm = 0.22f,
+                        fillColorArgb = 0xFFD90429,
+                        useGradient = true,
+                        gradientEndArgb = 0xFFFF1744,
+                        shadowEnabled = true
+                    ),
+                    TextLayer(
+                        name = "Foreground Bar Text",
+                        text = "PRICE ACTION PRO",
+                        fontId = "anton",
+                        fontSizeSp = 40f,
+                        xNorm = 0.5f,
+                        yNorm = 0.70f,
+                        colorArgb = 0xFFFFFFFF,
+                        strokeColorArgb = 0xFF000000,
+                        strokeWidth = 6f,
+                        skewX = -0.14f
+                    ),
+                    StickerLayer(
+                        name = "CTR Tag",
+                        stickerType = StickerType.BADGE_HOT,
+                        labelText = "10X CTR",
+                        xNorm = 0.16f,
+                        yNorm = 0.18f,
+                        primaryColorArgb = 0xFF00E676,
+                        accentColorArgb = 0xFF0B0D14,
+                        sizeNorm = 0.21f,
+                        rotationDeg = -6f
+                    )
+                )
+            )
+
+            "viral_12_style" -> CanvasProject(
+                id = UUID.randomUUID().toString(),
+                title = "Viral Studio Spotlight",
+                aspectRatio = AspectRatioPreset.YOUTUBE_THUMB,
+                background = CanvasBackground.Gradient(0xFF0D0E16, 0xFF28120A, 135f),
+                layers = listOf(
+                    ShapeLayer(
+                        name = "Orange Spotlight",
+                        shapeType = ShapeType.CIRCLE,
+                        xNorm = 0.72f,
+                        yNorm = 0.52f,
+                        widthNorm = 0.72f,
+                        heightNorm = 0.72f,
+                        fillColorArgb = 0x44FF6D00,
+                        useGradient = true,
+                        gradientEndArgb = 0x05FF1744
+                    ),
+                    StickerLayer(
+                        name = "Play Icon",
+                        stickerType = StickerType.ICON_PLAY,
+                        xNorm = 0.16f,
+                        yNorm = 0.20f,
+                        primaryColorArgb = 0xFFFF1744,
+                        accentColorArgb = 0xFFFFFFFF,
+                        sizeNorm = 0.18f,
+                        rotationDeg = -10f
+                    ),
+                    TextLayer(
+                        name = "5X Pill",
+                        text = "5X MORE VIEWS",
+                        fontId = "montserrat",
+                        fontSizeSp = 24f,
+                        xNorm = 0.34f,
+                        yNorm = 0.32f,
+                        colorArgb = 0xFF0B0D14,
+                        bgEnabled = true,
+                        bgColorArgb = 0xFFFFFFFF,
+                        strokeWidth = 0f,
+                        rotationDeg = -4f,
+                        skewX = -0.10f
+                    ),
+                    TextLayer(
+                        name = "Big Hook",
+                        text = "EYE CATCHY\nTHUMBNAIL!",
+                        fontId = "anton",
+                        fontSizeSp = 48f,
+                        xNorm = 0.38f,
+                        yNorm = 0.62f,
+                        useGradient = true,
+                        gradientStartArgb = 0xFFFFEA00,
+                        gradientEndArgb = 0xFFFF6D00,
+                        strokeColorArgb = 0xFF000000,
+                        strokeWidth = 9f,
+                        depth3d = 6,
+                        depth3dColorArgb = 0xFF3A1200,
+                        rotationDeg = -3f
+                    )
+                )
+            )
+
+            "shorts_retro_poster" -> CanvasProject(
+                id = UUID.randomUUID().toString(),
+                title = "Shorts Retro Poster",
+                aspectRatio = AspectRatioPreset.STORY_REEL,
+                background = CanvasBackground.Gradient(0xFF031914, 0xFF043B2C, 180f),
+                layers = listOf(
+                    ShapeLayer(
+                        name = "Neon Ring",
+                        shapeType = ShapeType.RING,
+                        xNorm = 0.5f,
+                        yNorm = 0.64f,
+                        widthNorm = 0.72f,
+                        heightNorm = 0.72f,
+                        fillColorArgb = 0x3364FFDA,
+                        useGradient = true,
+                        gradientEndArgb = 0x1100E5FF
+                    ),
+                    TextLayer(
+                        name = "Top Label",
+                        text = "Youtube",
+                        fontId = "poppins",
+                        fontSizeSp = 34f,
+                        xNorm = 0.5f,
+                        yNorm = 0.16f,
+                        colorArgb = 0xFF64FFDA,
+                        strokeWidth = 0f,
+                        glowEnabled = true,
+                        glowColorArgb = 0xFF00E676,
+                        isAllCaps = false
+                    ),
+                    TextLayer(
+                        name = "Main Poster Title",
+                        text = "THUMBNAIL",
+                        fontId = "anton",
+                        fontSizeSp = 60f,
+                        xNorm = 0.5f,
+                        yNorm = 0.28f,
+                        useGradient = true,
+                        gradientStartArgb = 0xFFFFEA00,
+                        gradientEndArgb = 0xFFFF9100,
+                        strokeColorArgb = 0xFF000000,
+                        strokeWidth = 8f,
+                        depth3d = 5,
+                        depth3dColorArgb = 0xFF002419,
+                        skewX = -0.10f
+                    ),
+                    TextLayer(
+                        name = "Sub Word",
+                        text = "DESIGN",
+                        fontId = "anton",
+                        fontSizeSp = 44f,
+                        xNorm = 0.5f,
+                        yNorm = 0.39f,
+                        colorArgb = 0xFFFFFFFF,
+                        strokeWidth = 0f,
+                        skewX = -0.12f
+                    ),
+                    StickerLayer(
+                        name = "Fire",
+                        stickerType = StickerType.ICON_FIRE,
+                        xNorm = 0.18f,
+                        yNorm = 0.68f,
+                        sizeNorm = 0.18f
+                    ),
+                    TextLayer(
+                        name = "CTA Pill",
+                        text = "PRO-LEVEL RESULTS",
+                        fontId = "space_grotesk",
+                        fontSizeSp = 18f,
+                        xNorm = 0.5f,
+                        yNorm = 0.88f,
+                        colorArgb = 0xFF0B0D14,
+                        bgEnabled = true,
+                        bgColorArgb = 0xFFFFFFFF,
+                        strokeWidth = 0f
+                    )
+                )
+            )
+
+            "vector_logo_flame" -> CanvasProject(
+                id = UUID.randomUUID().toString(),
+                title = "Abstract Flame Logo",
+                aspectRatio = AspectRatioPreset.SQUARE,
+                background = CanvasBackground.Gradient(0xFF1F2633, 0xFF151922, 135f),
+                layers = listOf(
+                    ShapeLayer(
+                        name = "Outer Violet Wing",
+                        shapeType = ShapeType.LEAF_PETAL,
+                        xNorm = 0.35f,
+                        yNorm = 0.50f,
+                        widthNorm = 0.34f,
+                        heightNorm = 0.54f,
+                        rotationDeg = -28f,
+                        fillColorArgb = 0xFF6C5CE7,
+                        useGradient = true,
+                        gradientEndArgb = 0xFF00CEC9,
+                        strokeColorArgb = 0xFF151922,
+                        strokeWidth = 7f,
+                        shadowEnabled = true
+                    ),
+                    ShapeLayer(
+                        name = "Teal Core Petal",
+                        shapeType = ShapeType.LEAF_PETAL,
+                        xNorm = 0.46f,
+                        yNorm = 0.43f,
+                        widthNorm = 0.26f,
+                        heightNorm = 0.48f,
+                        rotationDeg = -8f,
+                        fillColorArgb = 0xFF00D2D3,
+                        useGradient = true,
+                        gradientEndArgb = 0xFF2E86DE,
+                        strokeColorArgb = 0xFF151922,
+                        strokeWidth = 7f
+                    ),
+                    ShapeLayer(
+                        name = "Golden Crest",
+                        shapeType = ShapeType.CRESCENT,
+                        xNorm = 0.57f,
+                        yNorm = 0.37f,
+                        widthNorm = 0.42f,
+                        heightNorm = 0.46f,
+                        rotationDeg = 22f,
+                        fillColorArgb = 0xFFFFD32A,
+                        useGradient = true,
+                        gradientEndArgb = 0xFFFF9F1A,
+                        strokeColorArgb = 0xFF151922,
+                        strokeWidth = 7f
+                    ),
+                    ShapeLayer(
+                        name = "Peach Flame Swoop",
+                        shapeType = ShapeType.LEAF_PETAL,
+                        xNorm = 0.58f,
+                        yNorm = 0.58f,
+                        widthNorm = 0.28f,
+                        heightNorm = 0.52f,
+                        rotationDeg = 32f,
+                        fillColorArgb = 0xFFFF9F43,
+                        useGradient = true,
+                        gradientEndArgb = 0xFFFFE0B2,
+                        strokeColorArgb = 0xFF151922,
+                        strokeWidth = 7f,
+                        shadowEnabled = true
+                    ),
+                    TextLayer(
+                        name = "Brand Name",
+                        text = "AURA STUDIO",
+                        fontId = "space_grotesk",
+                        fontSizeSp = 22f,
+                        xNorm = 0.5f,
+                        yNorm = 0.88f,
+                        colorArgb = 0xFFE2E8F0,
+                        letterSpacing = 0.28f,
+                        strokeWidth = 0f,
+                        shadowEnabled = false
+                    )
+                )
+            )
+
+            "minimal_monogram_logo" -> CanvasProject(
+                id = UUID.randomUUID().toString(),
+                title = "Minimal Monogram Logo",
+                aspectRatio = AspectRatioPreset.SQUARE,
+                background = CanvasBackground.Solid(0xFFF5F3F0),
+                layers = listOf(
+                    ShapeLayer(
+                        name = "Top Arch",
+                        shapeType = ShapeType.HALF_CIRCLE,
+                        xNorm = 0.5f,
+                        yNorm = 0.36f,
+                        widthNorm = 0.30f,
+                        heightNorm = 0.30f,
+                        fillColorArgb = 0xFF111318,
+                        useGradient = false
+                    ),
+                    ShapeLayer(
+                        name = "Lower Ring Mark",
+                        shapeType = ShapeType.RING,
+                        xNorm = 0.5f,
+                        yNorm = 0.46f,
+                        widthNorm = 0.28f,
+                        heightNorm = 0.28f,
+                        fillColorArgb = 0xFF111318,
+                        useGradient = false
+                    ),
+                    TextLayer(
+                        name = "Monogram Letter",
+                        text = "R",
+                        fontId = "playfair",
+                        fontSizeSp = 54f,
+                        xNorm = 0.5f,
+                        yNorm = 0.68f,
+                        colorArgb = 0xFF111318,
+                        strokeWidth = 0f,
+                        shadowEnabled = false
+                    ),
+                    TextLayer(
+                        name = "Brand Sub",
+                        text = "MINIMAL STUDIO",
+                        fontId = "montserrat",
+                        fontSizeSp = 15f,
+                        xNorm = 0.5f,
+                        yNorm = 0.84f,
+                        colorArgb = 0xFF475569,
+                        letterSpacing = 0.26f,
+                        strokeWidth = 0f,
+                        shadowEnabled = false
                     )
                 )
             )

@@ -131,6 +131,10 @@ class CanvasRenderer(private val context: Context) {
         if (rawText.isEmpty()) return
 
         canvas.save()
+        // Optional slant/skew for viral slanted headline bars
+        if (abs(layer.skewX) > 0.005f) {
+            canvas.skew(layer.skewX, 0f)
+        }
         // Optional 3D perspective tilt via android.graphics.Camera
         if (abs(layer.perspectiveX) > 0.5f || abs(layer.perspectiveY) > 0.5f) {
             val cam = Camera()
@@ -376,6 +380,9 @@ class CanvasRenderer(private val context: Context) {
             } else {
                 color = layer.fillColorArgb.toInt()
             }
+            if (layer.shadowEnabled) {
+                setShadowLayer(14f * scaleRef, 0f, 6f * scaleRef, Color.argb(160, 0, 0, 0))
+            }
             alpha = alphaInt
         }
         canvas.drawPath(path, fillPaint)
@@ -392,92 +399,8 @@ class CanvasRenderer(private val context: Context) {
         }
     }
 
-    private fun buildShapePath(type: ShapeType, rect: RectF, cornerRadius: Float): Path {
-        val path = Path()
-        val cx = rect.centerX()
-        val cy = rect.centerY()
-        val w = rect.width()
-        val h = rect.height()
-        when (type) {
-            ShapeType.RECT -> path.addRect(rect, Path.Direction.CW)
-            ShapeType.ROUNDED_RECT -> path.addRoundRect(rect, cornerRadius, cornerRadius, Path.Direction.CW)
-            ShapeType.CIRCLE -> path.addOval(rect, Path.Direction.CW)
-            ShapeType.TRIANGLE -> {
-                path.moveTo(cx, rect.top)
-                path.lineTo(rect.right, rect.bottom)
-                path.lineTo(rect.left, rect.bottom)
-                path.close()
-            }
-            ShapeType.HEXAGON -> {
-                val r = minOf(w, h) / 2f
-                for (i in 0 until 6) {
-                    val angle = Math.toRadians((60 * i - 30).toDouble())
-                    val px = cx + (r * cos(angle)).toFloat()
-                    val py = cy + (r * sin(angle)).toFloat()
-                    if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
-                }
-                path.close()
-            }
-            ShapeType.STAR -> {
-                val outerR = minOf(w, h) / 2f
-                val innerR = outerR * 0.44f
-                for (i in 0 until 10) {
-                    val r = if (i % 2 == 0) outerR else innerR
-                    val angle = Math.toRadians((36 * i - 90).toDouble())
-                    val px = cx + (r * cos(angle)).toFloat()
-                    val py = cy + (r * sin(angle)).toFloat()
-                    if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
-                }
-                path.close()
-            }
-            ShapeType.BADGE -> {
-                val outerR = minOf(w, h) / 2f
-                val innerR = outerR * 0.80f
-                val points = 24
-                for (i in 0 until points) {
-                    val r = if (i % 2 == 0) outerR else innerR
-                    val angle = Math.toRadians(((360.0 / points) * i - 90.0))
-                    val px = cx + (r * cos(angle)).toFloat()
-                    val py = cy + (r * sin(angle)).toFloat()
-                    if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
-                }
-                path.close()
-            }
-            ShapeType.ARROW -> {
-                path.moveTo(rect.left, cy - h * 0.2f)
-                path.lineTo(cx + w * 0.1f, cy - h * 0.2f)
-                path.lineTo(cx + w * 0.1f, rect.top)
-                path.lineTo(rect.right, cy)
-                path.lineTo(cx + w * 0.1f, rect.bottom)
-                path.lineTo(cx + w * 0.1f, cy + h * 0.2f)
-                path.lineTo(rect.left, cy + h * 0.2f)
-                path.close()
-            }
-            ShapeType.SPEECH_BUBBLE -> {
-                val bubbleRect = RectF(rect.left, rect.top, rect.right, rect.bottom - h * 0.22f)
-                path.addRoundRect(bubbleRect, cornerRadius, cornerRadius, Path.Direction.CW)
-                path.moveTo(cx - w * 0.12f, bubbleRect.bottom)
-                path.lineTo(cx - w * 0.22f, rect.bottom)
-                path.lineTo(cx + w * 0.06f, bubbleRect.bottom)
-                path.close()
-            }
-            ShapeType.HEART -> {
-                path.moveTo(cx, rect.bottom - h * 0.1f)
-                path.cubicTo(
-                    rect.left - w * 0.08f, cy + h * 0.15f,
-                    rect.left, rect.top,
-                    cx, rect.top + h * 0.28f
-                )
-                path.cubicTo(
-                    rect.right, rect.top,
-                    rect.right + w * 0.08f, cy + h * 0.15f,
-                    cx, rect.bottom - h * 0.1f
-                )
-                path.close()
-            }
-        }
-        return path
-    }
+    private fun buildShapePath(type: ShapeType, rect: RectF, cornerRadius: Float): Path =
+        BitmapProcessor.buildShapePath(type, rect, cornerRadius)
 
     private fun drawStickerLayer(
         canvas: Canvas,
@@ -566,43 +489,118 @@ class CanvasRenderer(private val context: Context) {
         }
     }
 
+    fun renderImageShapePreview(
+        layer: ImageLayer,
+        width: Int,
+        height: Int
+    ): Bitmap {
+        val out = Bitmap.createBitmap(width.coerceAtLeast(1), height.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val scaleRef = minOf(width, height) / 720f
+        canvas.save()
+        canvas.translate(width / 2f, height / 2f)
+        val previewScale = layer.scale.coerceIn(0.25f, 3.0f)
+        val sx = previewScale * (if (layer.flipH) -1f else 1f)
+        val sy = previewScale * (if (layer.flipV) -1f else 1f)
+        canvas.scale(sx, sy)
+        drawImageLayer(
+            canvas = canvas,
+            layer = layer.copy(widthNorm = 0.56f),
+            canvasW = width,
+            canvasH = height,
+            scaleRef = scaleRef,
+            maxEffectDim = 540
+        )
+        canvas.restore()
+        return out
+    }
+
     private fun drawImageLayer(
         canvas: Canvas,
         layer: ImageLayer,
         canvasW: Int,
         canvasH: Int,
-        scaleRef: Float
+        scaleRef: Float,
+        maxEffectDim: Int = 1280
     ) {
         val raw = loadBitmap(layer.imagePath) ?: return
-        val processed = BitmapProcessor.applyImageLayerEffects(raw, layer)
+        val processed = BitmapProcessor.applyImageLayerEffects(raw, layer, maxOutputDim = maxEffectDim)
         val minDim = minOf(canvasW, canvasH).toFloat()
-        val imgAspect = raw.width.toFloat() / raw.height.coerceAtLeast(1)
-        val targetW = layer.widthNorm * minDim
-        val targetH = targetW / imgAspect
+        val (targetW, targetH) = ShapeMaskMath.computeRenderedDimensions(
+            processedWidth = processed.width,
+            processedHeight = processed.height,
+            widthNorm = layer.widthNorm,
+            minCanvasDim = minDim
+        )
         val rect = RectF(-targetW / 2f, -targetH / 2f, targetW / 2f, targetH / 2f)
+        val effectiveShape = layer.effectiveMaskShape()
+
+        val alphaInt = (layer.opacity * 255).toInt().coerceIn(0, 255)
+        if (layer.rimGlowEnabled) {
+            val alphaMask = processed.extractAlpha()
+            val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                color = layer.rimGlowColorArgb.toInt()
+                alpha = alphaInt
+                maskFilter = BlurMaskFilter((14f * scaleRef).coerceAtLeast(3f), BlurMaskFilter.Blur.OUTER)
+            }
+            canvas.drawBitmap(alphaMask, null, rect, glowPaint)
+            val outlinePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                color = layer.rimGlowColorArgb.toInt()
+                alpha = (alphaInt * 0.85f).toInt()
+            }
+            val offset = (3.5f * scaleRef).coerceAtLeast(1.5f)
+            canvas.drawBitmap(alphaMask, null, RectF(rect.left - offset, rect.top, rect.right - offset, rect.bottom), outlinePaint)
+            canvas.drawBitmap(alphaMask, null, RectF(rect.left + offset, rect.top, rect.right + offset, rect.bottom), outlinePaint)
+            canvas.drawBitmap(alphaMask, null, RectF(rect.left, rect.top - offset, rect.right, rect.bottom - offset), outlinePaint)
+            canvas.drawBitmap(alphaMask, null, RectF(rect.left, rect.top + offset, rect.right, rect.bottom + offset), outlinePaint)
+            alphaMask.recycle()
+        }
+
+        // Bold alpha contour outline when in Silhouette/Outline mode without a vector bounding shape
+        if (layer.strokeWidth > 0.5f && effectiveShape == null && layer.photoShapeMode != PhotoShapeMode.PHOTO_IN_SHAPE) {
+            val alphaMask = processed.extractAlpha()
+            val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                color = layer.strokeColorArgb.toInt()
+                alpha = alphaInt
+            }
+            val offset = (layer.strokeWidth * 0.45f * scaleRef).coerceAtLeast(1.5f)
+            for (angleIdx in 0 until 8) {
+                val rad = Math.toRadians(angleIdx * 45.0)
+                val ox = (cos(rad) * offset).toFloat()
+                val oy = (sin(rad) * offset).toFloat()
+                canvas.drawBitmap(
+                    alphaMask,
+                    null,
+                    RectF(rect.left + ox, rect.top + oy, rect.right + ox, rect.bottom + oy),
+                    strokePaint
+                )
+            }
+            alphaMask.recycle()
+        }
 
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-            alpha = (layer.opacity * 255).toInt().coerceIn(0, 255)
+            alpha = alphaInt
             if (layer.shadowEnabled) {
                 setShadowLayer(layer.shadowBlur * scaleRef, 0f, 6f * scaleRef, Color.argb(170, 0, 0, 0))
             }
         }
         canvas.drawBitmap(processed, null, rect, paint)
 
-        if (layer.strokeWidth > 0.5f) {
+        if (layer.strokeWidth > 0.5f && (effectiveShape != null || layer.photoShapeMode == PhotoShapeMode.PHOTO_IN_SHAPE)) {
             val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
                 color = layer.strokeColorArgb.toInt()
                 strokeWidth = layer.strokeWidth * scaleRef
+                strokeJoin = Paint.Join.ROUND
+                strokeCap = Paint.Cap.ROUND
                 alpha = paint.alpha
             }
-            when (layer.cropShape) {
-                ImageCropShape.CIRCLE -> canvas.drawOval(rect, borderPaint)
-                ImageCropShape.ROUNDED -> {
-                    val r = minOf(targetW, targetH) * 0.14f
-                    canvas.drawRoundRect(rect, r, r, borderPaint)
-                }
-                else -> canvas.drawRect(rect, borderPaint)
+            if (effectiveShape != null) {
+                val cornerPx = (layer.shapeCornerRadius / 200f) * minOf(targetW, targetH)
+                val borderPath = BitmapProcessor.buildShapePath(effectiveShape, rect, cornerPx)
+                canvas.drawPath(borderPath, borderPaint)
+            } else {
+                canvas.drawRect(rect, borderPaint)
             }
         }
         processed.recycle()

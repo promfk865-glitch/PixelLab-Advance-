@@ -58,6 +58,7 @@ fun HomeScreen(
     onOpenDecomposer: () -> Unit,
     onOpenRemover: () -> Unit,
     onImportPhotoToEditor: (android.net.Uri) -> Unit,
+    onImportPhotoToShape: (android.net.Uri) -> Unit,
     onImportPlpFile: (android.net.Uri) -> Unit,
     onOpenSavedProject: (String) -> Unit,
     onDeleteSavedProject: (String) -> Unit
@@ -65,6 +66,10 @@ fun HomeScreen(
     val photoLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
         onResult = { uri -> if (uri != null) onImportPhotoToEditor(uri) }
+    )
+    val photoShapeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+        onResult = { uri -> if (uri != null) onImportPhotoToShape(uri) }
     )
     val plpLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -256,21 +261,41 @@ fun HomeScreen(
                                 .testTag("home_import_plp_card")
                         )
                     }
-                    // Quick Photo Edit Row
-                    OutlinedButton(
-                        onClick = {
-                            photoLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("home_import_photo_card")
+                    // Quick Photo Edit & Photo to Shape Row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Import Photo from Gallery to Edit")
+                        OutlinedButton(
+                            onClick = {
+                                photoLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("home_import_photo_card")
+                        ) {
+                            Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Import Photo", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                photoShapeLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("home_photo_to_shape_btn")
+                        ) {
+                            Icon(Icons.Filled.Interests, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Photo → Shape", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
             }
