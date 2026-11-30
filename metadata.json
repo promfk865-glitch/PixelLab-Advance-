@@ -1,0 +1,6 @@
+{
+  "name": "PixelCraft",
+  "description": "PixelLab-style graphic, text-on-photo, and thumbnail studio with AI element separation, manual & auto brush object removal, layer management, beginner/advanced modes, and HD export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
